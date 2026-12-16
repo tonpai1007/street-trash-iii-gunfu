@@ -59,14 +59,16 @@ export const SPRITE_PROPS = {
     { url: `${PROP_BASE}/Industrial_Junk/stack_rusty_oil_drums_2x.png`, x: 12.8, z: -12.8, h: 1.7, flipX: false },
   ],
   characters: {
-    player: { url: '/sprites/player/operator.png', h: 1.95 },
+    player: { url: '/sprites/iso/operator.png', h: 1.95, frames: 4 },
     enemies: {
-      walker: { url: '/sprites/enemies/walker.png', h: 1.85 },
-      sprinter: { url: '/sprites/enemies/sprinter.png', h: 1.8 },
-      bruiser: { url: '/sprites/enemies/bruiser.png', h: 2.35 },
-      lunger: { url: '/sprites/enemies/lunger.png', h: 1.75 },
-      volatile: { url: '/sprites/enemies/volatile.png', h: 1.95 },
-      boss: { url: '/sprites/enemies/boss.png', h: 3.1 },
+      walker: { url: '/sprites/iso/walker.png', h: 1.85, frames: 4 },
+      sprinter: { url: '/sprites/iso/sprinter.png', h: 1.8, frames: 4 },
+      bruiser: { url: '/sprites/iso/bruiser.png', h: 2.35, frames: 4 },
+      lunger: { url: '/sprites/iso/lunger.png', h: 1.75, frames: 4 },
+      volatile: { url: '/sprites/iso/volatile.png', h: 1.95, frames: 4 },
+      screamer: { url: '/sprites/iso/screamer.png', h: 1.85, frames: 4 },
+      crawler: { url: '/sprites/iso/crawler.png', h: 1.15, frames: 4 },
+      boss: { url: '/sprites/iso/boss.png', h: 3.1, frames: 4 },
     },
   },
 };
@@ -74,6 +76,7 @@ export const SPRITE_PROPS = {
 export function createSpritePropFactory() {
   const loader = new THREE.TextureLoader();
   const textureCache = new Map();
+  const framesCache = new Map();
 
   function getTexture(url, onReady) {
     let entry = textureCache.get(url);
@@ -84,7 +87,7 @@ export function createSpritePropFactory() {
         if (img && img.width && img.height) {
           entry.aspect = img.width / img.height;
         }
-        for (const cb of entry.listeners) cb(entry.aspect);
+        for (const cb of entry.listeners) cb(entry.aspect, entry.tex);
         entry.listeners.length = 0;
       });
       entry.tex.magFilter = THREE.NearestFilter;
@@ -96,15 +99,44 @@ export function createSpritePropFactory() {
 
     if (entry.tex.image && entry.tex.image.width && entry.tex.image.height) {
       entry.aspect = entry.tex.image.width / entry.tex.image.height;
-      onReady(entry.aspect);
+      onReady(entry.aspect, entry.tex);
     } else {
       entry.listeners.push(onReady);
     }
     return entry.tex;
   }
 
+  /**
+   * Splits a horizontal sprite-sheet texture into one texture per frame.
+   * Returns null outside a browser (no canvas) so headless tests stay safe.
+   */
+  function sliceFrameTextures(sourceTex, frameCount) {
+    if (typeof document === 'undefined') return null;
+    const img = sourceTex.image;
+    if (!img || !img.width || !img.height) return null;
+    const frameW = Math.floor(img.width / frameCount);
+    if (frameW <= 0) return null;
+    const out = [];
+    for (let i = 0; i < frameCount; i += 1) {
+      const canvas = document.createElement('canvas');
+      canvas.width = frameW;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, i * frameW, 0, frameW, img.height, 0, 0, frameW, img.height);
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      out.push(tex);
+    }
+    return out;
+  }
+
   function createSprite(url, worldHeight, opts = {}) {
     const flipX = Boolean(opts.flipX);
+    const frameCount = opts.frames > 1 ? opts.frames : 1;
     const mat = new THREE.SpriteMaterial({
       transparent: true,
       alphaTest: 0.12,
@@ -114,15 +146,47 @@ export function createSpritePropFactory() {
     sprite.center.set(0.5, opts.centerY !== undefined ? opts.centerY : 0.08);
     sprite.userData.aspect = 1;
     sprite.userData.baseHeight = worldHeight;
+    sprite.userData.frames = null;
+    sprite.userData.frameIndex = 0;
     sprite.scale.set((flipX ? -1 : 1) * worldHeight, worldHeight, 1);
 
-    mat.map = getTexture(url, (aspect) => {
+    mat.map = getTexture(url, (sheetAspect, tex) => {
+      const aspect = sheetAspect / frameCount;
       sprite.userData.aspect = aspect;
       sprite.scale.set((flipX ? -1 : 1) * worldHeight * aspect, worldHeight, 1);
+      if (frameCount > 1) {
+        const key = `${url}:${frameCount}`;
+        let frames = framesCache.get(key);
+        if (!frames) {
+          frames = sliceFrameTextures(tex, frameCount);
+          if (frames) framesCache.set(key, frames);
+        }
+        sprite.userData.frames = frames;
+        if (frames) {
+          mat.map = frames[0];
+          mat.needsUpdate = true;
+        }
+      }
     });
     mat.needsUpdate = true;
     return sprite;
   }
 
   return { createSprite };
+}
+
+/**
+ * Shows frame `index` (wrapped) of a multi-frame sprite sheet. No-op for
+ * single-frame sprites. Frame textures are shared per sheet, so switching a
+ * frame never uploads a new texture.
+ */
+export function setSpriteFrame(sprite, index) {
+  const frames = sprite && sprite.userData && sprite.userData.frames;
+  if (!frames || frames.length === 0) return false;
+  const idx = ((index % frames.length) + frames.length) % frames.length;
+  if (sprite.userData.frameIndex === idx) return true;
+  sprite.userData.frameIndex = idx;
+  sprite.material.map = frames[idx];
+  sprite.material.needsUpdate = true;
+  return true;
 }

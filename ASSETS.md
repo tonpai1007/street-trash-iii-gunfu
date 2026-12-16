@@ -40,7 +40,18 @@ Installed 302-prop 2:1 isometric pixel-art pack (`_2x.png` nearest-neighbor upsc
 - **Act 1 Lift Fuses (`Survivor_Camp/`):** `car_battery_cables_2x.png`
 - **Street & Rooftop Dressing:** Jersey barriers, flashing road barriers, street lamps, fire hydrant, biohazard signs, quarantine tape, body bags, sandbag bunkers, spotlight towers, and rusty drum stacks.
 
-## Wired 2D Isometric Character Sprites (`public/sprites/player/` & `public/sprites/enemies/`)
+## Wired 2D Isometric Character Sprites (`public/sprites/iso/`)
 
-- **Player Operator:** `public/sprites/player/operator.png` (`81x128`)
-- **Zombie Archetypes:** `walker.png` (`95x128`), `sprinter.png` (`123x128`), `bruiser.png` (`105x156`), `lunger.png` (`154x128`), `volatile.png` (`70x128`), `boss.png` (`169x204`)
+4-direction isometric sheets (SE, SW, NW, NE frame order), selected at runtime by
+`frameIndexForAngle()` from aim/facing direction in `src/systems/isoRenderer.js`:
+
+- **Player Operator:** `iso/operator.png`
+- **Zombie Archetypes:** `iso/walker.png`, `iso/sprinter.png`, `iso/bruiser.png`, `iso/lunger.png`, `iso/volatile.png`, `iso/boss.png`
+
+These are currently procedurally derived from the side-view originals
+(`public/sprites/player/`, `public/sprites/enemies/`) by `scripts/gen_iso_sprites.py`.
+Replace them with hand-drawn or AI-generated iso art at the same paths and frame
+layout; no code changes are needed. Keep the sheet order SE, SW, NW, NE and an equal
+frame width per sheet. Raw generated strips are converted by
+`scripts/process_iso_sheets.py`; generation status and prompts are in
+`scripts/iso_art_prompts.md`.

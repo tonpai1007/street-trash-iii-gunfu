@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { SPRITE_PROPS, createSpritePropFactory } from './spriteProps.js';
+import { SPRITE_PROPS, createSpritePropFactory, setSpriteFrame } from './spriteProps.js';
+import { frameIndexForAngle } from './facing.js';
 
 export class GunFuRenderer {
   constructor(canvas, obstacles, oilSlicks, arenaHalf = 26) {
@@ -50,6 +51,7 @@ export class GunFuRenderer {
     this.projMeshes = new Map();
     this.pickupMeshes = new Map();
     this.drumMeshes = new Map();
+    this.fireMeshes = new Map();
     this.fuseMeshes = new Map();
     this.alarmMeshes = new Map();
     this.fxList = [];
@@ -504,6 +506,7 @@ export class GunFuRenderer {
     const pCfg = SPRITE_PROPS.characters.player;
     this.playerSprite = this.spriteFactory.createSprite(pCfg.url, pCfg.h, {
       centerY: 0.04,
+      frames: pCfg.frames,
     });
     this.playerGroup.add(this.playerSprite);
 
@@ -549,6 +552,7 @@ export class GunFuRenderer {
       drum: new THREE.CylinderGeometry(0.48, 0.48, 1.15, 14),
       fuse: new THREE.CylinderGeometry(0.32, 0.32, 0.9, 10),
       ring: new THREE.RingGeometry(0.85, 1.0, 32),
+      fire: new THREE.CircleGeometry(1, 22),
     };
   }
 
@@ -621,6 +625,38 @@ export class GunFuRenderer {
         this.scene.remove(sprite);
         sprite.material.dispose();
         this.drumMeshes.delete(id);
+      }
+    }
+  }
+
+  syncFireZones(fireZones, elapsed = 0) {
+    const activeIds = new Set();
+    for (const zone of fireZones || []) {
+      activeIds.add(zone.id);
+      let mesh = this.fireMeshes.get(zone.id);
+      if (!mesh) {
+        mesh = new THREE.Mesh(
+          this.geos.fire,
+          new THREE.MeshBasicMaterial({
+            color: 0xf97316,
+            transparent: true,
+            opacity: 0.4,
+            depthWrite: false,
+          })
+        );
+        mesh.rotation.x = -Math.PI / 2;
+        this.scene.add(mesh);
+        this.fireMeshes.set(zone.id, mesh);
+      }
+      const pulse = zone.radius * (1 + Math.sin(elapsed * 9 + zone.id) * 0.06);
+      mesh.scale.set(pulse, pulse, 1);
+      mesh.position.set(zone.x, 0.06, zone.z);
+    }
+    for (const [id, mesh] of this.fireMeshes.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(mesh);
+        mesh.material.dispose();
+        this.fireMeshes.delete(id);
       }
     }
   }
@@ -709,7 +745,16 @@ export class GunFuRenderer {
       let group = this.enemyMeshes.get(e.id);
       if (!group) {
         group = new THREE.Group();
-        const shadowRadius = e.type === 'boss' ? 1.15 : e.type === 'bruiser' ? 0.72 : 0.52;
+        const shadowRadius =
+          e.type === 'boss'
+            ? 1.15
+            : e.type === 'bruiser'
+              ? 0.72
+              : e.type === 'crawler'
+                ? 0.42
+                : e.type === 'screamer'
+                  ? 0.55
+                  : 0.52;
         const shadow = new THREE.Mesh(
           new THREE.CircleGeometry(shadowRadius, 18),
           new THREE.MeshBasicMaterial({
@@ -727,6 +772,7 @@ export class GunFuRenderer {
           SPRITE_PROPS.characters.enemies.walker;
         const sprite = this.spriteFactory.createSprite(cfg.url, cfg.h, {
           centerY: 0.04,
+          frames: cfg.frames,
         });
         sprite.name = 'enemySprite';
         group.add(sprite);
@@ -743,13 +789,14 @@ export class GunFuRenderer {
       if (sprite) {
         const aspect = sprite.userData.aspect || 1;
         const baseH = sprite.userData.baseHeight || 1.85;
-        const screenDirX = Math.cos(e.facingAngle) - Math.sin(e.facingAngle);
-        const flip = screenDirX < -0.05 ? -1 : 1;
-        sprite.scale.set(flip * baseH * aspect, baseH, 1);
-        sprite.material.rotation = e.staggerTimer > 0 ? flip * 0.25 : 0;
+        setSpriteFrame(sprite, frameIndexForAngle(e.facingAngle));
+        sprite.scale.set(baseH * aspect, baseH, 1);
+        sprite.material.rotation = e.staggerTimer > 0 ? 0.25 : 0;
 
         if (e.hitFlash > 0) {
           sprite.material.color.setHex(0xff9999);
+        } else if (e.screechTimer > 0) {
+          sprite.material.color.setHex(0xf87171);
         } else if (e.staggerTimer > 0) {
           sprite.material.color.setHex(0x38bdf8);
         } else {
@@ -806,7 +853,9 @@ export class GunFuRenderer {
         const isMag = p.kind === 'mag';
         mesh = new THREE.Mesh(
           isMag ? this.geos.mag : this.geos.bullet,
-          new THREE.MeshBasicMaterial({ color: isMag ? 0xfacc15 : 0xfef08a })
+          new THREE.MeshBasicMaterial({
+            color: isMag ? 0xfacc15 : p.kind === 'bottle' ? 0xf59e0b : 0xfef08a,
+          })
         );
         this.scene.add(mesh);
         this.projMeshes.set(p.id, mesh);
@@ -836,7 +885,9 @@ export class GunFuRenderer {
       if (!mesh) {
         mesh = new THREE.Mesh(
           this.geos.xp,
-          new THREE.MeshBasicMaterial({ color: 0x4ade80 })
+          new THREE.MeshBasicMaterial({
+            color: item.kind === 'bottle' ? 0xf59e0b : 0x4ade80,
+          })
         );
         this.scene.add(mesh);
         this.pickupMeshes.set(item.id, mesh);
@@ -922,11 +973,10 @@ export class GunFuRenderer {
     if (this.playerSprite) {
       const aspect = this.playerSprite.userData.aspect || 1;
       const baseH = this.playerSprite.userData.baseHeight || 1.95;
-      const screenDirX = Math.cos(p.aimAngle) - Math.sin(p.aimAngle);
-      const flip = screenDirX < -0.05 ? -1 : 1;
+      setSpriteFrame(this.playerSprite, frameIndexForAngle(p.aimAngle));
       const slideSquash = p.slideTimer > 0 ? 0.72 : 1.0;
-      this.playerSprite.scale.set(flip * baseH * aspect, baseH * slideSquash, 1);
-      this.playerSprite.material.rotation = p.slideTimer > 0 ? flip * -0.25 : 0;
+      this.playerSprite.scale.set(baseH * aspect, baseH * slideSquash, 1);
+      this.playerSprite.material.rotation = p.slideTimer > 0 ? -0.25 : 0;
 
       if (p.hitFlash > 0) {
         this.playerSprite.material.color.setHex(0xef4444);
@@ -951,6 +1001,7 @@ export class GunFuRenderer {
     this.cursorGroup.position.set(sim.cursor.x, 0.05, sim.cursor.z);
 
     this.syncDrums(sim.fuelDrums);
+    this.syncFireZones(sim.fireZones, sim.elapsed);
     this.syncFuses(sim.fuses, sim.act, sim.elapsed);
     this.syncCarAlarms(sim.carAlarms, sim.elapsed);
     this.syncEnemies(sim.enemies, sim.elapsed);

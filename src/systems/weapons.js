@@ -56,6 +56,25 @@ export const WEAPONS = [
     projSpeed: 31,
     staggerMult: 0.85,
   },
+  {
+    id: 'rifle_308',
+    name: '308 DMR',
+    short: '308',
+    damage: 55,
+    pellets: 1,
+    fireRate: 2.2,
+    magSize: 8,
+    reloadTime: 1.5,
+    spreadBase: 0.004,
+    spreadPerShot: 0.02,
+    spreadMax: 0.06,
+    falloffStart: 14,
+    falloffEnd: 30,
+    falloffFloor: 0.8,
+    projSpeed: 44,
+    staggerMult: 1.3,
+    penetrationBonus: 2,
+  },
 ];
 
 export function getWeaponById(id) {

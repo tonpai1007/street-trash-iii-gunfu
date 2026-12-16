@@ -6,7 +6,8 @@ import { FeelController } from './core/feel.js';
 import { GunFuHudController } from './ui/hud.js';
 
 const canvas = document.getElementById('gameCanvas');
-const sim = new GunFuSimulation();
+const urlSeed = new URLSearchParams(window.location.search).get('seed');
+const sim = new GunFuSimulation(urlSeed ? { seed: urlSeed } : undefined);
 const audio = new UrbanSoundEngine();
 const feel = new FeelController();
 const hud = new GunFuHudController();
@@ -30,10 +31,11 @@ if (iso) {
   const resumeBtn = document.getElementById('resumeBtn');
   const weaponBtns = Array.from(document.querySelectorAll('.weapon-btn'));
   const hudWeaponSlots = Array.from(document.querySelectorAll('.hud-weapon-slot'));
-  const weaponOrder = ['pistol_9mm', 'breacher_12g', 'pdw_9'];
+  const weaponOrder = ['pistol_9mm', 'breacher_12g', 'pdw_9', 'rifle_308'];
   const RECORDS_KEY = 'street_trash_iii_records_v1';
 
   let modalOpenedAt = 0;
+  let recordSaved = false;
   let lastMouseX = window.innerWidth / 2;
   let lastMouseY = window.innerHeight / 2;
 
@@ -110,9 +112,11 @@ if (iso) {
 
   function startNewRun() {
     audio.ensureContext();
+    recordSaved = false;
     feel.reset();
     hud.clearCallouts();
     sim.startRun();
+    console.info(`STREET TRASH III run seed: ${sim.runSeed}`);
     toggleAimBtn.textContent = sim.player.autoAim ? 'AIM: AUTO [F]' : 'AIM: MANUAL [F]';
     hud.sync(sim);
   }
@@ -138,6 +142,9 @@ if (iso) {
 
   document.getElementById('startGameBtn').addEventListener('click', startNewRun);
   document.getElementById('restartBtn').addEventListener('click', startNewRun);
+  document.getElementById('endlessBtn')?.addEventListener('click', () => {
+    if (sim.continueEndless()) hud.sync(sim);
+  });
   document.getElementById('pauseRestartBtn').addEventListener('click', startNewRun);
   document.getElementById('pauseBtn').addEventListener('click', handleTogglePause);
   resumeBtn.addEventListener('click', handleTogglePause);
@@ -242,7 +249,7 @@ if (iso) {
     }
 
     if (sim.state === 'TITLE') {
-      if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
+      if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4') {
         const idx = Number(e.code.slice(-1)) - 1;
         if (weaponOrder[idx]) applyWeaponSelection(weaponOrder[idx], false);
         return;
@@ -255,6 +262,11 @@ if (iso) {
     }
 
     if (sim.state === 'GAME_OVER' || sim.state === 'VICTORY') {
+      if (sim.state === 'VICTORY' && e.code === 'KeyE' && !e.repeat) {
+        e.preventDefault();
+        if (sim.continueEndless()) hud.sync(sim);
+        return;
+      }
       if ((e.code === 'Enter' || e.code === 'Space') && !e.repeat) {
         if (performance.now() - modalOpenedAt >= 350) {
           e.preventDefault();
@@ -281,7 +293,7 @@ if (iso) {
     }
 
     if (sim.state === 'PLAYING') {
-      if ((e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') && !e.repeat) {
+      if ((e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4') && !e.repeat) {
         const idx = Number(e.code.slice(-1)) - 1;
         if (weaponOrder[idx]) applyWeaponSelection(weaponOrder[idx], true);
       } else if (e.code === 'Space') {
@@ -289,6 +301,8 @@ if (iso) {
         sim.triggerSlide();
       } else if (e.code === 'KeyQ' && !e.repeat) {
         sim.startCqcOrGrab();
+      } else if (e.code === 'KeyG' && !e.repeat) {
+        sim.throwBottle();
       } else if (e.code === 'KeyR' && !e.repeat) {
         sim.reloadOrThrowMag();
       } else if (e.code === 'KeyF' && !e.repeat) {
@@ -328,6 +342,9 @@ if (iso) {
         hud.flashHitMarker(ev.killed, hmPos.x, hmPos.y);
       }
       else if (ev.type === 'magThrow') audio.playMagThrow();
+      else if (ev.type === 'bottleThrow') audio.playMagThrow();
+      else if (ev.type === 'bottleLand') audio.playHitTick(false);
+      else if (ev.type === 'screech') audio.playCarAlarm();
       else if (ev.type === 'slide') audio.playSlide();
       else if (ev.type === 'cqc') audio.playCqcShove();
       else if (ev.type === 'carAlarm') audio.playCarAlarm();
@@ -351,11 +368,17 @@ if (iso) {
       } else if (ev.type === 'victory') {
         modalOpenedAt = performance.now();
         audio.playVictory();
-        saveRunRecord(true);
+        if (!recordSaved) {
+          saveRunRecord(true);
+          recordSaved = true;
+        }
       } else if (ev.type === 'gameOver') {
         modalOpenedAt = performance.now();
         audio.playGameOver();
-        saveRunRecord(false);
+        if (!recordSaved) {
+          saveRunRecord(false);
+          recordSaved = true;
+        }
       }
     }
   }

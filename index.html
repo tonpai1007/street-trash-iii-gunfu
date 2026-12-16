@@ -135,6 +135,7 @@
         <button type="button" class="hud-weapon-slot is-active" data-weapon="pistol_9mm">[1] 9MM</button>
         <button type="button" class="hud-weapon-slot" data-weapon="breacher_12g">[2] 12G</button>
         <button type="button" class="hud-weapon-slot" data-weapon="pdw_9">[3] PDW-9</button>
+        <button type="button" class="hud-weapon-slot" data-weapon="rifle_308">[4] 308</button>
       </div>
       <div class="ability-dock">
         <div class="ability-pill">
@@ -152,6 +153,10 @@
         <div class="ability-pill">
           <span class="ability-key key-red">RMB / Q</span>
           <span id="hudCqcText" class="ability-name tabular">SHOVE READY</span>
+        </div>
+        <div class="ability-pill">
+          <span class="ability-key key-amber">G</span>
+          <span id="hudBottleText" class="ability-name tabular">BOTTLE ×3</span>
         </div>
       </div>
     </div>
@@ -178,6 +183,10 @@
           <span class="weapon-btn-name">[3] PDW-9 AUTO</span>
           <span class="weapon-btn-meta">24 MAG · HIGH ROF</span>
         </button>
+        <button type="button" class="weapon-btn" data-weapon="rifle_308" role="radio" aria-checked="false">
+          <span class="weapon-btn-name">[4] 308 DMR</span>
+          <span class="weapon-btn-meta">8 MAG · PIERCING · LONG RANGE</span>
+        </button>
       </div>
 
       <dl class="controls-list">
@@ -186,6 +195,7 @@
         <div class="ctrl-row"><dt>SPACE</dt><dd>Knee-Slide</dd></div>
         <div class="ctrl-row"><dt>RMB / Q</dt><dd>CQC Shove / Shield</dd></div>
         <div class="ctrl-row"><dt>R (or LMB @ 0)</dt><dd>Active Reload / Mag Throw</dd></div>
+        <div class="ctrl-row"><dt>G</dt><dd>Throw Noisemaker Bottle (lure)</dd></div>
         <div class="ctrl-row"><dt>F / ESC</dt><dd>Auto-Aim / Pause</dd></div>
       </dl>
 
@@ -241,6 +251,7 @@
       </div>
       <div id="endCircuitSummary" class="circuit-strip hidden" aria-label="Run Choreography Circuit"></div>
       <button id="restartBtn" type="button" class="primary-btn">REDEPLOY [ENTER]</button>
+      <button id="endlessBtn" type="button" class="primary-btn hidden">STAY // ENDLESS HOLDOUT [E]</button>
     </div>
   </div>
 

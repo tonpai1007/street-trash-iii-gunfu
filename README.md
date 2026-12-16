@@ -12,6 +12,8 @@ Double-click `play.bat` (or run `npm install` then `npm run dev` inside `realist
 - `SPACE` — **Combat Knee-Slide** (preserves i-frames, trips zombies)
 - `RMB / Q` — **CQC Shove** (launches zombies into **Domino Knockback** and **Wall-Slam Crush** against buildings/cars/walls)
 - `F` — Toggle Manual Aim vs. Auto-Aim
+- `G` — Throw **Noisemaker Bottle** (lures zombies to the noise for 4s; bottles drop from kills)
+- Victory screen: `E` — **Stay for Endless Holdout** instead of extracting
 
 ## Archived Original Prototype
 
@@ -19,4 +21,4 @@ Double-click `play.bat` (or run `npm install` then `npm run dev` inside `realist
 
 ## Design Doc
 
-See [../docs/superpowers/specs/2026-12-15-realistic-gunfu-game-design.md](../docs/superpowers/specs/2026-12-15-realistic-gunfu-game-design.md).
+See [docs/superpowers/specs/2026-12-15-realistic-gunfu-game-design.md](docs/superpowers/specs/2026-12-15-realistic-gunfu-game-design.md).

@@ -52,12 +52,14 @@ export class GunFuHudController {
       draftCardsContainer: document.getElementById('draftCardsContainer'),
       rerollBtn: document.getElementById('rerollBtn'),
       endScreenModal: document.getElementById('endScreenModal'),
+      endlessBtn: document.getElementById('endlessBtn'),
       vitalsPanel: document.querySelector('.vitals-panel'),
       hudHpText: document.getElementById('hudHpText'),
       hudHpBar: document.getElementById('hudHpBar'),
       hudShieldRow: document.getElementById('hudShieldRow'),
       hudShieldText: document.getElementById('hudShieldText'),
       hudAmmoText: document.getElementById('hudAmmoText'),
+      hudBottleText: document.getElementById('hudBottleText'),
       hudAmmoBar: document.getElementById('hudAmmoBar'),
       activeReloadTrack: document.getElementById('activeReloadTrack'),
       activeReloadCursor: document.getElementById('activeReloadCursor'),
@@ -422,6 +424,9 @@ export class GunFuHudController {
     this.el.pauseModal.classList.toggle('hidden', !isPaused);
     this.el.draftModal.classList.toggle('hidden', sim.state !== 'LEVEL_UP');
     this.el.endScreenModal.classList.toggle('hidden', !isEnd);
+    if (this.el.endlessBtn) {
+      this.el.endlessBtn.classList.toggle('hidden', sim.state !== 'VICTORY');
+    }
 
     if (sim.state !== this.lastState) {
       this.lastState = sim.state;
@@ -539,6 +544,7 @@ export class GunFuHudController {
           : `${p.ammo} / ${p.maxAmmo} ${reserveTag}`;
     this.setText('weaponName', this.el.hudWeaponName, sim.getWeapon().name);
     this.setText('ammo', this.el.hudAmmoText, ammoLabel);
+    this.setText('bottles', this.el.hudBottleText, `BOTTLE ×${p.bottles || 0}`);
     this.el.hudAmmoBar.style.width = `${Math.max(0, Math.min(100, (p.ammo / p.maxAmmo) * 100))}%`;
 
     const reloading = p.reloadTimer > 0;

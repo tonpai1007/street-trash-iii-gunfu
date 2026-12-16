@@ -2,6 +2,22 @@
 
 All notable changes to **STREET TRASH III: DEZOMBIFIER** (`realistic-gunfu`) are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Unified explosions & burning oil** (`src/systems/explosions.js`): drums, Volatile deaths, and boss slams resolve through one `applyExplosion()` — drum chain-detonation, Volatile blasts now ignite drums, and blasts overlapping oil slicks leave 6s fire zones that damage anything standing in them.
+- **Endless Holdout**: victory screen offers `STAY // ENDLESS [E]` — rooftop timer loops at 60s with wave scaling as score attack; the run record is saved once (extraction time), not double-counted on the eventual death.
+- **Noisemaker bottles**: `G` throws a bottle that lands as a 4s noise lure (generalized from car alarms into one noise-source system targeting). Start with 3, cap 5; refilled by finishers and an 8% drop chance on kills.
+- **New zombie archetypes**: **Screamer** (telegraphed 0.7s screech that stuns + damages the player in 9 units; tinted red while chanting) and **Crawler** (low/fast; knee-slides pass straight through without staggering). Both join the wave-2+/3+ spawn director; iso sheets are procedural derivations like the rest of the cast.
+- **308 DMR rifle** (`[4]`): data-driven 4th firearm — 55 dmg, 8-round mag, long falloff band, +2 penetration bonus, finite 32-round reserve with kinetic refunds.
+- **Seeded RNG** (`src/core/rng.js`, mulberry32 + string hashing): all gameplay rolls (spawns, pellet spread, circuit drafts) run through `sim.rng`; `?seed=` in the URL reproduces a run exactly. Circuit rerolls were already zero-repeat via burned signatures — verified empirically (0 overlaps in 2,000 trials) plus depth/visited/ICD loop brakes.
+- **Headless balance bot** (`scripts/balance_bot.mjs`): seeded auto-play reporting per-weapon survival/kills/accuracy/reserve-fallback vs. the theoretical TTK table.
+
+### Fixed
+
+- `rerollDraft()` now charges the 15 HP reroll cost only when the new draft succeeds.
+
 ## [0.1.0] - 2026-12-16
 
 ### Added

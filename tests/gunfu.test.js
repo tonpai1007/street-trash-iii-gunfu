@@ -17,6 +17,8 @@ import {
   dispatchCircuitEvent,
 } from '../src/systems/circuit.js';
 import { GunFuSimulation } from '../src/systems/simulation.js';
+import { frameIndexForAngle } from '../src/systems/facing.js';
+import { createRng } from '../src/core/rng.js';
 import {
   WEAPONS,
   computeDamageAtRange,
@@ -614,5 +616,240 @@ describe('Choreography Circuit Chain & Act Banner Events', () => {
     }
     const act2Events = sim.consumeEvents();
     expect(act2Events.some((e) => e.type === 'actBanner' && e.act === 2)).toBe(true);
+  });
+});
+
+describe('Isometric Sprite Facing', () => {
+  it('maps world facing angles to the 4-frame SE, SW, NW, NE sheet order', () => {
+    expect(frameIndexForAngle(0)).toBe(0);
+    expect(frameIndexForAngle(Math.PI / 2)).toBe(1);
+    expect(frameIndexForAngle(Math.PI)).toBe(2);
+    expect(frameIndexForAngle(-Math.PI / 2)).toBe(3);
+  });
+
+  it('wraps angles, including full turns and negatives, to a valid frame', () => {
+    expect(frameIndexForAngle(2 * Math.PI)).toBe(0);
+    expect(frameIndexForAngle(-2 * Math.PI)).toBe(0);
+    expect(frameIndexForAngle(Math.PI / 4 - 0.1)).toBe(0);
+    expect(frameIndexForAngle(Math.PI / 4 + 0.2)).toBe(1);
+  });
+
+  it('supports 8-direction sheets with the same quadrant-first ordering', () => {
+    expect(frameIndexForAngle(0, 8)).toBe(0);
+    expect(frameIndexForAngle(Math.PI / 4, 8)).toBe(1);
+    expect(frameIndexForAngle((3 * Math.PI) / 2, 8)).toBe(6);
+  });
+});
+
+describe('Seeded RNG, Reproducibility & Circuit Strictness', () => {
+  it('produces identical streams for identical seeds, in [0, 1), and hashes string seeds stably', () => {
+    const a = createRng(42);
+    const b = createRng(42);
+    const seqA = Array.from({ length: 100 }, () => a());
+    const seqB = Array.from({ length: 100 }, () => b());
+    expect(seqA).toEqual(seqB);
+    expect(seqA.every((v) => v >= 0 && v < 1)).toBe(true);
+    expect(createRng(43)()).not.toBe(seqA[0]);
+    expect(createRng('daily-2026').seed).toBe(createRng('daily-2026').seed);
+    expect(createRng('daily-2026').seed).not.toBe(createRng('daily-2027').seed);
+  });
+
+  it('replays a scripted simulation byte-identically under the same seed and diverges under another', () => {
+    const round2 = (v) => Math.round(v * 100) / 100;
+    function scriptedRun(seed) {
+      const sim = new GunFuSimulation({ seed });
+      sim.startRun();
+      sim.selectWeapon('pdw_9');
+      sim.setFiringHeld(true);
+      let shots = 0;
+      let hits = 0;
+      for (let i = 0; i < 600; i += 1) {
+        sim.setCursor(Math.sin(i * 0.05) * 10, Math.cos(i * 0.037) * 10);
+        sim.setKeys({ w: i % 120 < 60, s: false, a: i % 240 < 120, d: i % 240 >= 120 });
+        if (sim.state === 'LEVEL_UP') sim.pickNode(0);
+        sim.update(1 / 60);
+        for (const ev of sim.consumeEvents()) {
+          if (ev.type === 'shot') shots += 1;
+          else if (ev.type === 'hitConfirm') hits += 1;
+        }
+      }
+      return {
+        elapsed: round2(sim.elapsed),
+        state: sim.state,
+        kills: sim.kills,
+        shots,
+        hits,
+        player: {
+          hp: Math.round(sim.player.hp),
+          ammo: sim.player.ammo,
+          x: round2(sim.player.x),
+          z: round2(sim.player.z),
+        },
+        enemies: sim.enemies.map((e) => [e.type, round2(e.x), round2(e.z), e.hp]).sort(),
+        projectiles: sim.projectiles.map((p) => [round2(p.x), round2(p.z), p.damage]),
+      };
+    }
+
+    expect(scriptedRun(1234)).toEqual(scriptedRun(1234));
+    expect(scriptedRun(1234)).not.toEqual(scriptedRun(999));
+  });
+
+  it('rerolls a completely disjoint draft (zero-repeat signatures) and charges HP only on success', () => {
+    const sim = new GunFuSimulation({ seed: 7 });
+    sim.startRun();
+    sim.triggerLevelUp();
+    expect(sim.state).toBe('LEVEL_UP');
+
+    const before = sim.pendingDraft.map((n) => n.id);
+    expect(before.length).toBe(3);
+    const hpBefore = sim.player.hp;
+
+    expect(sim.rerollDraft()).toBe(true);
+    expect(sim.player.hp).toBe(hpBefore - 15);
+    const after = sim.pendingDraft.map((n) => n.id);
+    expect(after.filter((id) => before.includes(id))).toEqual([]);
+    expect(new Set(after).size).toBe(after.length);
+  });
+
+  it('gates immediate re-dispatch with per-node ICD so chains cannot rerun endlessly', () => {
+    const nodes = [
+      { id: 'a', triggerId: 'ON_SLIDE', emitsEvent: 'ON_KILL', icdMs: 150, lastFiredAtMs: -9999 },
+      { id: 'b', triggerId: 'ON_KILL', emitsEvent: 'ON_SLIDE', icdMs: 150, lastFiredAtMs: -9999 },
+    ];
+    expect(dispatchCircuitEvent('ON_SLIDE', nodes, {}, 1000).length).toBe(2);
+    expect(dispatchCircuitEvent('ON_SLIDE', nodes, {}, 1000)).toEqual([]);
+    expect(dispatchCircuitEvent('ON_SLIDE', nodes, {}, 1200).length).toBe(2);
+  });
+});
+
+describe('Expansion Systems: Explosions, Endless, Lures, New Enemies, Rifle', () => {
+  it('chains drum detonations and Volatile blasts through applyExplosion, and ignites oil into fire zones', () => {
+    const sim = new GunFuSimulation({ seed: 5 });
+    sim.startRun();
+    sim.enemies = [];
+    const [d1, d2, d3] = sim.fuelDrums;
+    d2.x = d1.x + 2.5;
+    d2.z = d1.z;
+
+    sim.detonateDrum(d1);
+    expect(d1.alive).toBe(false);
+    expect(d2.alive).toBe(false);
+    expect(sim.fireZones.length).toBe(1);
+
+    sim.enemies = [];
+    sim.spawnEnemy('walker', { x: -6.5, z: -6.5 });
+    const walker = sim.enemies[0];
+    const hpBefore = walker.hp;
+    sim.updateFireZones(0.8);
+    expect(walker.hp).toBeLessThan(hpBefore);
+
+    sim.enemies = [];
+    sim.fireZones = [];
+    d3.x = 0;
+    d3.z = 0;
+    d3.alive = true;
+    d3.hp = d3.maxHp;
+    sim.spawnEnemy('volatile', { x: 1, z: 0 });
+    const vol = sim.enemies[0];
+    sim.damageEnemy(vol, vol.hp + 999, true);
+    expect(d3.alive).toBe(false);
+  });
+
+  it('continues into endless holdout from victory and loops the rooftop timer instead of ending', () => {
+    const sim = new GunFuSimulation({ seed: 3 });
+    sim.startRun();
+    sim.startRooftopAct();
+    sim.rooftopTimer = 0.01;
+    sim.updateActProgression(0.05);
+    expect(sim.state).toBe('VICTORY');
+
+    expect(sim.continueEndless()).toBe(true);
+    expect(sim.endless).toBe(true);
+    expect(sim.state).toBe('PLAYING');
+
+    sim.rooftopTimer = 0.01;
+    sim.updateActProgression(0.05);
+    expect(sim.state).toBe('PLAYING');
+    expect(sim.rooftopTimer).toBeGreaterThan(30);
+  });
+
+  it('lures zombies to a thrown bottle noise source instead of the player', () => {
+    const sim = new GunFuSimulation({ seed: 11 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.spawnEnemy('walker', { x: -4, z: -4 });
+    const walker = sim.enemies[0];
+
+    sim.player.aimAngle = Math.atan2(-6, -6);
+    expect(sim.throwBottle()).toBe(true);
+    expect(sim.player.bottles).toBe(2);
+
+    for (let i = 0; i < 240; i += 1) sim.update(1 / 60);
+
+    expect(sim.bottleNoises.length).toBeGreaterThan(0);
+    expect(walker.x).toBeLessThan(-6);
+    expect(walker.z).toBeLessThan(-6);
+  });
+
+  it('screams after a telegraph and stuns/damages the player at close range', () => {
+    const sim = new GunFuSimulation({ seed: 21 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.spawnEnemy('screamer', { x: 6, z: 0 });
+
+    let sawScreech = false;
+    for (let i = 0; i < 300 && !sawScreech; i += 1) {
+      sim.update(1 / 30);
+      sawScreech = sim.consumeEvents().some((e) => e.type === 'screech');
+    }
+    expect(sawScreech).toBe(true);
+    expect(sim.player.stunTimer).toBeGreaterThan(0);
+    expect(sim.player.hp).toBeLessThan(100);
+  });
+
+  it('slides straight through crawlers without staggering them', () => {
+    const sim = new GunFuSimulation({ seed: 4 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.spawnEnemy('crawler', { x: 2, z: 0 });
+    const crawler = sim.enemies[0];
+
+    sim.player.slideTimer = 0.18;
+    sim.player.slideDirX = 1;
+    sim.player.slideDirZ = 0;
+    sim.updatePlayerMovement(0.05);
+
+    expect(sim.player.x).toBeGreaterThan(0.9);
+    expect(crawler.staggerTimer).toBe(0);
+  });
+
+  it('spawn director produces screamers and crawlers at wave 4', () => {
+    const sim = new GunFuSimulation({ seed: 99 });
+    sim.startRun();
+    sim.wave = 4;
+    const types = new Set();
+    for (let i = 0; i < 300; i += 1) {
+      sim.enemies = [];
+      sim.spawnTimer = 0;
+      sim.updateSpawning(0.01);
+      if (sim.enemies[0]) types.add(sim.enemies[0].type);
+    }
+    expect(types.has('screamer')).toBe(true);
+    expect(types.has('crawler')).toBe(true);
+  });
+
+  it('308 DMR fires fast piercing rounds from a finite reserve', () => {
+    const sim = new GunFuSimulation({ seed: 2 });
+    sim.startRun();
+    const weapon = sim.selectWeapon('rifle_308');
+    expect(weapon.name).toBe('308 DMR');
+    expect(sim.player.maxAmmo).toBe(8);
+    expect(sim.player.reserves.rifle_308).toBe(32);
+
+    expect(sim.firePrimary()).toBe(true);
+    const bullet = sim.projectiles.find((p) => p.kind === 'bullet');
+    expect(bullet).toBeDefined();
+    expect(bullet.penetration).toBe(3);
+    expect(Math.hypot(bullet.vx, bullet.vz)).toBeCloseTo(44, 1);
   });
 });
