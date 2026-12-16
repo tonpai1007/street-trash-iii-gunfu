@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>STREET TRASH III // 3D Isometric Gun-Fu</title>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+  <canvas id="gameCanvas" aria-label="3D Isometric Urban Arena"></canvas>
+  <div id="calloutLayer" class="callout-layer" aria-hidden="true">
+    <div id="diegeticPlayerHud" class="diegetic-hud hidden">
+      <div id="diegeticReload" class="diegetic-reload hidden">
+        <div class="diegetic-reload-zone"></div>
+        <div id="diegeticReloadCursor" class="diegetic-reload-cursor" style="left: 0%"></div>
+      </div>
+      <div class="diegetic-meta">
+        <span id="diegeticAmmo" class="tabular">12</span>
+        <span id="diegeticSlideDot" class="diegetic-dot dot-cyan"></span>
+        <span id="diegeticCqcDot" class="diegetic-dot dot-red"></span>
+      </div>
+    </div>
+    <div id="objectiveArrow" class="objective-arrow hidden">
+      <span id="objectiveArrowIcon" class="objective-arrow-icon"></span>
+      <span id="objectiveArrowLabel" class="objective-arrow-label tabular">FUSE 14m</span>
+    </div>
+    <div id="cqcPrompt" class="cqc-prompt hidden"></div>
+    <div id="hitMarker" class="hit-marker hidden" aria-hidden="true"></div>
+  </div>
+  <div id="lowHpVignette" class="low-hp-vignette hidden" aria-hidden="true"></div>
+  <div id="actBanner" class="act-banner hidden" aria-hidden="true">
+    <div id="actBannerTitle" class="act-banner-title"></div>
+    <div id="actBannerSub" class="act-banner-sub"></div>
+  </div>
+  <div id="srAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- WebGL Fallback Modal -->
+  <div id="webglFallback" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="webglFallbackTitle">
+    <div class="modal-card">
+      <h2 id="webglFallbackTitle" class="modal-title">3D RENDERER UNAVAILABLE</h2>
+      <p id="webglFallbackMsg" class="title-sub">
+        WebGL could not initialize in this browser. Enable hardware acceleration or try a modern desktop browser to launch the urban arena.
+      </p>
+    </div>
+  </div>
+
+  <!-- Tactical In-Game HUD -->
+  <div id="hudLayer" class="hud-layer hidden">
+    <div class="hud-top">
+      <!-- Top-Left: Vitals, Ammo & 4-Step Live Guide -->
+      <div class="hud-left-col">
+        <div class="panel vitals-panel">
+          <div class="bar-label-row bar-label-hp">
+            <span class="label-hp">HP</span>
+            <span id="hudHpText" class="tabular">100 / 100</span>
+          </div>
+          <div class="bar-track bar-track-hp">
+            <div id="hudHpBar" class="bar-fill bar-hp" style="width: 100%"></div>
+          </div>
+
+          <div id="hudShieldRow" class="shield-row hidden">
+            <span>HUMAN SHIELD</span>
+            <span id="hudShieldText" class="tabular">45 HP</span>
+          </div>
+
+          <div class="bar-label-row" style="margin-top: 9px;">
+            <span id="hudWeaponName" class="label-ammo">9MM TACTICAL</span>
+            <span id="hudAmmoText" class="tabular">12 / 12</span>
+          </div>
+          <div class="bar-track bar-track-sm">
+            <div id="hudAmmoBar" class="bar-fill bar-ammo" style="width: 100%"></div>
+          </div>
+          <div id="activeReloadTrack" class="active-reload-track hidden">
+            <div class="active-reload-zone"></div>
+            <div id="activeReloadCursor" class="active-reload-cursor" style="left: 0%"></div>
+          </div>
+          <div id="activeReloadHint" class="active-reload-hint hidden">PRESS [R] IN GREEN FOR +FMJ</div>
+
+          <div class="bar-label-row" style="margin-top: 9px;">
+            <span class="label-xp">LVL <span id="hudLevel">1</span></span>
+            <span id="hudXpText" class="tabular">0 / 28 XP</span>
+          </div>
+          <div class="bar-track bar-track-sm">
+            <div id="hudXpBar" class="bar-fill bar-xp" style="width: 0%"></div>
+          </div>
+
+          <div class="bar-label-row" style="margin-top: 9px;">
+            <span id="hudFlowLabel" class="label-flow">FLOW // COLD</span>
+            <span id="hudFlowText" class="tabular">0%</span>
+          </div>
+          <div class="bar-track bar-track-sm">
+            <div id="hudFlowBar" class="bar-fill bar-flow" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <!-- Single-Step Contextual Live Guide -->
+        <div id="guideCard" class="panel guide-card">
+          <span id="guideStepText" class="guide-step-text">NEXT: MOVE [WASD] (WATCH OIL SLICKS)</span>
+          <span class="guide-hint">[H]</span>
+        </div>
+      </div>
+
+      <!-- Top-Center: Act Objective, Wave, Timer & Kills -->
+      <div class="panel top-center-pill">
+        <span id="hudActGoal" class="pill-goal">ACT 1: FUSES 0/4</span>
+        <span class="pill-sep">|</span>
+        <span id="hudWave" class="pill-wave">WAVE 1</span>
+        <span class="pill-sep">|</span>
+        <span id="hudTime" class="tabular">00:00</span>
+        <span class="pill-sep">|</span>
+        <span id="hudKills" class="tabular">0 KILLS</span>
+      </div>
+
+      <!-- Top-Right: Essential Combat Toggles -->
+      <div class="top-right-btns">
+        <button id="toggleAimBtn" type="button" class="icon-btn">AIM: MANUAL [F]</button>
+        <button id="pauseBtn" type="button" class="icon-btn">PAUSE [ESC]</button>
+      </div>
+    </div>
+
+    <div id="bossHpBarWrap" class="boss-bar-wrap hidden">
+      <div class="boss-bar-header">
+        <span>APEX JUGGERNAUT</span>
+        <span id="bossHpText" class="tabular">520 / 520</span>
+      </div>
+      <div class="boss-bar-track">
+        <div id="bossHpFill" class="boss-bar-fill" style="width: 100%"></div>
+      </div>
+    </div>
+
+    <!-- Bottom-Center: Live Circuit Chain Ticker + Weapon Bar + 4 Tactical Controls -->
+    <div class="hud-bottom">
+      <div id="liveChainTicker" class="live-chain-ticker hidden" aria-hidden="true"></div>
+      <div id="hudWeaponBar" class="hud-weapon-bar" role="radiogroup" aria-label="Active Firearm">
+        <button type="button" class="hud-weapon-slot is-active" data-weapon="pistol_9mm">[1] 9MM</button>
+        <button type="button" class="hud-weapon-slot" data-weapon="breacher_12g">[2] 12G</button>
+        <button type="button" class="hud-weapon-slot" data-weapon="pdw_9">[3] PDW-9</button>
+      </div>
+      <div class="ability-dock">
+        <div class="ability-pill">
+          <span class="ability-key key-amber">LMB</span>
+          <span class="ability-name">FIRE</span>
+        </div>
+        <div class="ability-pill">
+          <span class="ability-key key-amber">R</span>
+          <span class="ability-name">RELOAD / MAG THROW</span>
+        </div>
+        <div class="ability-pill">
+          <span class="ability-key key-cyan">SPACE</span>
+          <span id="hudSlideText" class="ability-name tabular">SLIDE READY</span>
+        </div>
+        <div class="ability-pill">
+          <span class="ability-key key-red">RMB / Q</span>
+          <span id="hudCqcText" class="ability-name tabular">SHOVE READY</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TITLE SCREEN -->
+  <div id="titleScreen" class="modal-backdrop">
+    <div class="modal-card">
+      <h1 class="title-heading">STREET TRASH III</h1>
+      <p class="title-sub">
+        Zero magic. Pure kinetic choreography: shoot through crowds, hurl empty magazines, knee-slide through oil slicks, and shove zombies into walls &amp; each other.
+      </p>
+
+      <div id="weaponSelectRow" class="weapon-select-row" role="radiogroup" aria-label="Select Starting Firearm">
+        <button type="button" class="weapon-btn is-active" data-weapon="pistol_9mm" role="radio" aria-checked="true">
+          <span class="weapon-btn-name">[1] 9MM TACTICAL</span>
+          <span class="weapon-btn-meta">12 MAG · BALANCED</span>
+        </button>
+        <button type="button" class="weapon-btn" data-weapon="breacher_12g" role="radio" aria-checked="false">
+          <span class="weapon-btn-name">[2] 12G BREACHER</span>
+          <span class="weapon-btn-meta">5 SHELLS · 5 PELLETS</span>
+        </button>
+        <button type="button" class="weapon-btn" data-weapon="pdw_9" role="radio" aria-checked="false">
+          <span class="weapon-btn-name">[3] PDW-9 AUTO</span>
+          <span class="weapon-btn-meta">24 MAG · HIGH ROF</span>
+        </button>
+      </div>
+
+      <dl class="controls-list">
+        <div class="ctrl-row"><dt>WASD</dt><dd>Move</dd></div>
+        <div class="ctrl-row"><dt>MOUSE + LMB</dt><dd>Aim &amp; Fire</dd></div>
+        <div class="ctrl-row"><dt>SPACE</dt><dd>Knee-Slide</dd></div>
+        <div class="ctrl-row"><dt>RMB / Q</dt><dd>CQC Shove / Shield</dd></div>
+        <div class="ctrl-row"><dt>R (or LMB @ 0)</dt><dd>Active Reload / Mag Throw</dd></div>
+        <div class="ctrl-row"><dt>F / ESC</dt><dd>Auto-Aim / Pause</dd></div>
+      </dl>
+
+      <button id="startGameBtn" type="button" class="primary-btn">DEPLOY [ENTER]</button>
+      <div id="titleRecords" class="title-records hidden"></div>
+    </div>
+  </div>
+
+  <!-- PAUSE MODAL -->
+  <div id="pauseModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pauseTitle">
+    <div class="modal-card">
+      <h2 id="pauseTitle" class="modal-title">SECTOR PAUSED</h2>
+      <div id="pauseCircuitStrip" class="circuit-strip" aria-label="Installed Choreography Circuit"></div>
+      <div id="pauseCircuitHint" class="circuit-hint hidden">CLICK 2 NODES TO REWIRE CHAIN ORDER</div>
+      <div class="pause-settings">
+        <button id="toggleShakeBtn" type="button" class="icon-btn">SHAKE: 100%</button>
+        <button id="toggleAudioBtn" type="button" class="icon-btn">SFX: ON</button>
+        <button id="toggleGuideBtn" type="button" class="icon-btn">GUIDE: ON [H]</button>
+        <button id="toggleResBtn" type="button" class="icon-btn">RES: HIGH</button>
+      </div>
+      <div class="pause-actions">
+        <button id="resumeBtn" type="button" class="primary-btn">RESUME [ESC]</button>
+        <button id="pauseRestartBtn" type="button" class="secondary-btn">RESTART RUN</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHOREOGRAPHY CIRCUIT DRAFT MODAL -->
+  <div id="draftModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="draftTitle">
+    <div class="modal-card modal-wide">
+      <h2 id="draftTitle" class="modal-title">INSTALL 1 CIRCUIT NODE [1 / 2 / 3]</h2>
+      <div id="draftCircuitStrip" class="circuit-strip" aria-label="Installed Choreography Circuit"></div>
+      <div id="draftCircuitHint" class="circuit-hint hidden">CLICK 2 NODES TO REWIRE CHAIN ORDER</div>
+      <div id="draftCardsContainer" class="draft-grid"></div>
+      <div class="draft-footer">
+        <button id="rerollBtn" type="button" class="secondary-btn">REROLL (-15 HP) [R]</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- GAME OVER / VICTORY MODAL -->
+  <div id="endScreenModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="endTitle">
+    <div class="modal-card">
+      <h2 id="endTitle" class="modal-title">OVERRUN IN SECTOR</h2>
+      <div id="endActLine" class="modal-sub">ACT 1 // STREET SCAVENGE</div>
+      <div class="end-stats">
+        <div class="stat-cell"><span>TIME</span><b id="statTime" class="tabular">00:00</b></div>
+        <div class="stat-cell"><span>WAVE</span><b id="statWave" class="tabular">1</b></div>
+        <div class="stat-cell"><span>KILLS</span><b id="statKills" class="tabular">0</b></div>
+        <div class="stat-cell"><span>WALL SLAMS</span><b id="statSlams" class="tabular">0</b></div>
+        <div class="stat-cell"><span>DOMINOS</span><b id="statDominos" class="tabular">0</b></div>
+        <div class="stat-cell"><span>CIRCUIT</span><b id="statNodes" class="tabular">0</b></div>
+      </div>
+      <div id="endCircuitSummary" class="circuit-strip hidden" aria-label="Run Choreography Circuit"></div>
+      <button id="restartBtn" type="button" class="primary-btn">REDEPLOY [ENTER]</button>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
