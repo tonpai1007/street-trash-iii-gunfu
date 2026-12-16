@@ -7,14 +7,34 @@ import { GunFuHudController } from './ui/hud.js';
 
 const canvas = document.getElementById('gameCanvas');
 const urlSeed = new URLSearchParams(window.location.search).get('seed');
-const sim = new GunFuSimulation(urlSeed ? { seed: urlSeed } : undefined);
+const PROFILE_KEY = 'street_trash_iii_profile_v1';
+function loadStoredProfile() {
+  try {
+    const raw = localStorage.getItem(PROFILE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore storage restrictions
+  }
+  return null;
+}
+const storedProfile = loadStoredProfile() || {
+  scrap: 0,
+  totalScrapEarned: 0,
+  upgrades: { hp: 0, speed: 0, damage: 0 },
+  bestSurvivalSec: null,
+  bestSurvivalScore: 0,
+};
+const sim = new GunFuSimulation({
+  seed: urlSeed || undefined,
+  meta: storedProfile.upgrades,
+});
 const audio = new UrbanSoundEngine();
 const feel = new FeelController();
 const hud = new GunFuHudController();
 
 let iso = null;
 try {
-  iso = new GunFuRenderer(canvas, sim.obstacles, sim.oilSlicks);
+  iso = new GunFuRenderer(canvas, sim.obstacles, sim.oilSlicks, sim.arenaHalf);
 } catch (err) {
   const fallback = document.getElementById('webglFallback');
   const msg = document.getElementById('webglFallbackMsg');
@@ -29,9 +49,21 @@ if (iso) {
   const toggleShakeBtn = document.getElementById('toggleShakeBtn');
   const toggleAudioBtn = document.getElementById('toggleAudioBtn');
   const resumeBtn = document.getElementById('resumeBtn');
-  const weaponBtns = Array.from(document.querySelectorAll('.weapon-btn'));
+  const weaponBtns = Array.from(document.querySelectorAll('.weapon-btn[data-weapon]'));
   const hudWeaponSlots = Array.from(document.querySelectorAll('.hud-weapon-slot'));
   const weaponOrder = ['pistol_9mm', 'breacher_12g', 'pdw_9', 'rifle_308'];
+  const modeBtns = Array.from(document.querySelectorAll('#modeSelectRow .weapon-btn'));
+  let selectedMode = 'campaign';
+  for (const btn of modeBtns) {
+    btn.addEventListener('click', () => {
+      selectedMode = btn.dataset.mode;
+      for (const b of modeBtns) {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-checked', String(active));
+      }
+    });
+  }
   const RECORDS_KEY = 'street_trash_iii_records_v1';
 
   let modalOpenedAt = 0;
@@ -66,7 +98,73 @@ if (iso) {
       // ignore storage restrictions
     }
     hud.renderRecords(rec);
+
+    const earned =
+      sim.kills * 2 + sim.wave * 25 + Math.floor(sim.elapsed / 10) + (won ? 150 : 0);
+    profile.scrap += earned;
+    profile.totalScrapEarned = (profile.totalScrapEarned || 0) + earned;
+    if (sim.mode === 'survival') {
+      profile.bestSurvivalSec = Math.max(profile.bestSurvivalSec || 0, sim.elapsed);
+      profile.bestSurvivalScore = Math.max(profile.bestSurvivalScore || 0, sim.getRunScore());
+    }
+    saveProfile();
+    renderMetaShop();
   }
+
+  let profile = storedProfile;
+
+  function saveProfile() {
+    try {
+      localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
+  const META_UPGRADES = [
+    { id: 'hp', name: 'FIELD DRESSING', desc: '+10 MAX HP', max: 5 },
+    { id: 'speed', name: 'LIGHT FRAME', desc: '+3% MOVE SPEED', max: 5 },
+    { id: 'damage', name: 'HAND LOADS', desc: '+5% BULLET DAMAGE', max: 5 },
+  ];
+  const upgradeCost = (rank) => 100 + rank * 75;
+
+  function renderMetaShop() {
+    const bal = document.getElementById('scrapBalance');
+    if (bal) bal.textContent = `SCRAP: ${profile.scrap}`;
+    const best = document.getElementById('profileBests');
+    if (best) {
+      best.textContent = profile.bestSurvivalSec
+        ? `BEST SURVIVAL ${Math.floor(profile.bestSurvivalSec)}s · SCORE ${profile.bestSurvivalScore}`
+        : 'NO SURVIVAL RUNS YET';
+    }
+    const wrap = document.getElementById('metaShop');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    for (const up of META_UPGRADES) {
+      const rank = profile.upgrades[up.id] || 0;
+      const maxed = rank >= up.max;
+      const cost = upgradeCost(rank);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'weapon-btn';
+      btn.disabled = maxed || profile.scrap < cost;
+      btn.setAttribute('aria-label', `${up.name} rank ${rank} of ${up.max}`);
+      btn.innerHTML =
+        `<span class="weapon-btn-name">${up.name}</span>` +
+        `<span class="weapon-btn-meta">${up.desc} · RANK ${rank}/${up.max}${maxed ? ' · MAX' : ` · ${cost} SCRAP`}</span>`;
+      btn.addEventListener('click', () => {
+        if (maxed || profile.scrap < cost) return;
+        profile.scrap -= cost;
+        profile.upgrades[up.id] = rank + 1;
+        saveProfile();
+        sim.metaUpgrades = { ...profile.upgrades };
+        renderMetaShop();
+      });
+      wrap.appendChild(btn);
+    }
+  }
+
+  renderMetaShop();
 
   hud.renderRecords(loadRecords());
 
@@ -115,8 +213,9 @@ if (iso) {
     recordSaved = false;
     feel.reset();
     hud.clearCallouts();
-    sim.startRun();
-    console.info(`STREET TRASH III run seed: ${sim.runSeed}`);
+    sim.startRun(undefined, selectedMode);
+    iso.rebuildArena(sim.obstacles, sim.oilSlicks, sim.arenaHalf, sim.act === 3);
+    console.info(`STREET TRASH III run seed: ${sim.runSeed} mode: ${sim.mode}`);
     toggleAimBtn.textContent = sim.player.autoAim ? 'AIM: AUTO [F]' : 'AIM: MANUAL [F]';
     hud.sync(sim);
   }

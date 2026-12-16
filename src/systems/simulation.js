@@ -31,21 +31,116 @@ export const DEFAULT_DRUMS = [
 ];
 
 export const DEFAULT_FUSES = [
-  { id: 'fuse_1', x: -10, z: -10 },
-  { id: 'fuse_2', x: 10, z: -10 },
-  { id: 'fuse_3', x: -10, z: 10 },
-  { id: 'fuse_4', x: 10, z: 10 },
+  { id: 'fuse_1', x: 21, z: -8 },
+  { id: 'fuse_2', x: -21, z: 8 },
+  { id: 'fuse_3', x: 8, z: 21 },
+  { id: 'fuse_4', x: -8, z: -21 },
 ];
 
 export class GunFuSimulation {
   constructor(options = {}) {
     this.rng = createRng(options.seed);
     this.runSeed = this.rng.seed;
+    this.mode = options.mode === 'survival' ? 'survival' : 'campaign';
+    const meta = options.meta || {};
+    const rank = (v) => Math.max(0, Math.min(5, Math.floor(Number(v) || 0)));
+    this.metaUpgrades = { hp: rank(meta.hp), speed: rank(meta.speed), damage: rank(meta.damage) };
     this.compiler = createCircuitCompiler(this.rng);
     this.enemySystem = new EnemySystem(this);
     this.projectileSystem = new ProjectileSystem(this);
     this.actSystem = new ActProgression(this);
     this.reset();
+  }
+
+  generateStreetLayout() {
+    const rng = this.rng;
+    const half = ARENA_HALF;
+    const obstacles = URBAN_OBSTACLES.map((o) => {
+      const copy = { ...o };
+      if (o.kind === 'building') {
+        copy.x += rng() * 4 - 2;
+        copy.z += rng() * 4 - 2;
+      } else if (o.kind === 'car') {
+        if (Math.abs(o.x) < Math.abs(o.z)) {
+          copy.z += Math.sign(o.z) * rng() * 4;
+          copy.x += rng() * 6 - 3;
+        } else {
+          copy.x += Math.sign(o.x) * rng() * 4;
+          copy.z += rng() * 6 - 3;
+        }
+      }
+      return copy;
+    });
+    const insideObstacle = (x, z, pad) =>
+      obstacles.some(
+        (o) => Math.abs(x - o.x) <= o.w / 2 + pad && Math.abs(z - o.z) <= o.d / 2 + pad,
+      );
+
+    const fuseQuadrants = [
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+      [-1, -1],
+    ];
+    const fuses = fuseQuadrants.map(([sx, sz], i) => {
+      let point = null;
+      for (let a = 0; a < 24 && !point; a += 1) {
+        const cand = { x: sx * (15 + rng() * 13), z: sz * (15 + rng() * 13) };
+        if (!insideObstacle(cand.x, cand.z, 1.2)) point = cand;
+      }
+      point = point || { x: sx * 18, z: sz * 18 };
+      return { id: `fuse_${i + 1}`, ...point };
+    });
+
+    const oilSlicks = [];
+    for (let i = 0; i < 4; i += 1) {
+      let chosen = null;
+      for (let a = 0; a < 40 && !chosen; a += 1) {
+        const cand = {
+          id: `oil_${i + 1}`,
+          x: (rng() * 2 - 1) * (half - 7),
+          z: (rng() * 2 - 1) * (half - 7),
+          radius: 2.6 + rng() * 0.9,
+        };
+        if (
+          !insideObstacle(cand.x, cand.z, 1.5) &&
+          oilSlicks.every((s) => Math.hypot(s.x - cand.x, s.z - cand.z) > 8)
+        ) {
+          chosen = cand;
+        }
+      }
+      oilSlicks.push(chosen || { ...OIL_SLICKS[i] });
+    }
+
+    const drums = [];
+    for (let i = 0; i < 4; i += 1) {
+      let chosen = null;
+      for (let a = 0; a < 40 && !chosen; a += 1) {
+        const cand = {
+          id: `drum_${i + 1}`,
+          x: (rng() * 2 - 1) * (half - 5),
+          z: (rng() * 2 - 1) * (half - 5),
+        };
+        if (Math.hypot(cand.x, cand.z) > 5 && !insideObstacle(cand.x, cand.z, 1)) {
+          chosen = cand;
+        }
+      }
+      drums.push(chosen || { ...DEFAULT_DRUMS[i] });
+    }
+
+    return { obstacles, oilSlicks, fuses, drums };
+  }
+
+  applyMetaBonuses(stats = this.stats) {
+    const m = this.metaUpgrades || {};
+    stats.maxHp += (m.hp || 0) * 10;
+    stats.speed *= 1 + (m.speed || 0) * 0.03;
+    stats.bulletDamageMult += (m.damage || 0) * 0.05;
+    return stats;
+  }
+
+  getRunScore() {
+    return this.kills * 10 + Math.max(0, this.wave - 1) * 150 + Math.floor(this.elapsed);
   }
 
   reset() {
@@ -58,21 +153,22 @@ export class GunFuSimulation {
     this.nextId = 1;
 
     this.act = 1; // 1: Street Scavenge | 2: Cargo Lift | 3: Rooftop Holdout
+    this.mode = this.mode === 'survival' ? 'survival' : 'campaign';
     this.arenaHalf = ARENA_HALF;
-    this.obstacles = URBAN_OBSTACLES;
-    this.oilSlicks = OIL_SLICKS;
+    const layout = this.generateStreetLayout();
+    this.obstacles = layout.obstacles;
+    this.oilSlicks = layout.oilSlicks;
 
-    this.fuses = DEFAULT_FUSES.map((f) => ({ ...f, collected: false }));
+    this.fuses = layout.fuses.map((f) => ({ ...f, collected: false }));
     this.fusesCollected = 0;
     this.fusesTotal = this.fuses.length;
     this.liftPos = { x: 0, z: 0, radius: 2.1, active: false };
     this.rooftopTimer = 60;
     this.spotlightAngle = 0;
     this.fireZones = [];
-    this.bottleNoises = [];
-    this.endless = false;
+    this.endless = this.mode === 'survival';
 
-    this.carAlarms = URBAN_OBSTACLES.filter((o) => o.kind === 'car').map((car) => ({
+    this.carAlarms = this.obstacles.filter((o) => o.kind === 'car').map((car) => ({
       id: car.id,
       x: car.x,
       z: car.z,
@@ -83,7 +179,7 @@ export class GunFuSimulation {
     this.compiler.reset();
     this.equippedNodes = [];
     this.pendingDraft = [];
-    this.stats = computeGunFuStats([]);
+    this.stats = this.applyMetaBonuses(computeGunFuStats([]));
     this.selectedWeaponId = this.selectedWeaponId || 'pistol_9mm';
     const startWeapon = getWeaponById(this.selectedWeaponId);
 
@@ -99,8 +195,8 @@ export class GunFuSimulation {
       vz: 0,
       mass: 75,
       radius: 0.58,
-      hp: 100,
-      maxHp: 100,
+      hp: this.stats.maxHp,
+      maxHp: this.stats.maxHp,
       flow: 0,
       flowDecayDelay: 0,
       xp: 0,
@@ -148,7 +244,7 @@ export class GunFuSimulation {
     this.enemies = [];
     this.projectiles = [];
     this.pickups = [];
-    this.fuelDrums = DEFAULT_DRUMS.map((d) => ({
+    this.fuelDrums = layout.drums.map((d) => ({
       ...d,
       hp: 40,
       maxHp: 40,
@@ -174,22 +270,31 @@ export class GunFuSimulation {
     this.events = [];
   }
 
-  startRun(seed) {
+  startRun(seed, mode) {
     if (seed !== undefined) {
       this.rng = createRng(seed);
       this.runSeed = this.rng.seed;
       this.compiler = createCircuitCompiler(this.rng);
     }
+    if (mode === 'survival' || mode === 'campaign') this.mode = mode;
     this.reset();
     this.state = 'PLAYING';
     for (let i = 0; i < 5; i += 1) {
       this.spawnEnemy(i === 4 ? 'sprinter' : 'walker');
     }
-    this.emit('actBanner', {
-      act: 1,
-      title: 'ACT 1 // STREET SCAVENGE',
-      sub: 'COLLECT 4 LIFT FUSES',
-    });
+    if (this.mode === 'survival') {
+      this.emit('actBanner', {
+        act: 1,
+        title: 'SURVIVAL // STREET HOLDOUT',
+        sub: 'NO EXTRACTION — HOW LONG CAN YOU LAST?',
+      });
+    } else {
+      this.emit('actBanner', {
+        act: 1,
+        title: 'ACT 1 // STREET SCAVENGE',
+        sub: 'COLLECT 4 LIFT FUSES',
+      });
+    }
   }
 
   getWeapon() {
@@ -503,9 +608,6 @@ export class GunFuSimulation {
       alarm.cooldown = Math.max(0, alarm.cooldown - stepDt);
     }
 
-    // Bottle noise lure timers
-    this.bottleNoises = this.bottleNoises.filter((n) => (n.timer -= stepDt) > 0);
-
     this.updateAim();
     this.updatePlayerMovement(stepDt);
     this.updateHumanShield(stepDt);
@@ -737,6 +839,17 @@ export class GunFuSimulation {
     p.recoilKick = 1.0;
 
     this.emit('shot', { x: p.x, z: p.z, angle: p.aimAngle, weaponId: weapon.id });
+    let brokeLure = false;
+    for (const e of this.enemies) {
+      if ((e.distractedUntil || 0) > 0) {
+        e.distractedUntil = 0;
+        e.distracted = false;
+        brokeLure = true;
+      }
+    }
+    if (brokeLure) {
+      this.emit('callout', { x: p.x, z: p.z, text: 'LURE BROKEN — GUNFIRE', color: '#94a3b8' });
+    }
     this.emit('feel', { tier: weapon.pellets > 1 ? 'medium' : 'small' });
 
     if (p.ammo === 0) {
@@ -833,13 +946,13 @@ export class GunFuSimulation {
       z: p.z + dirZ * 0.7,
       originX: p.x,
       originZ: p.z,
-      vx: dirX * 17,
-      vz: dirZ * 17,
+      vx: dirX * 20,
+      vz: dirZ * 20,
       damage: 0,
       penetration: 0,
       bouncesLeft: 0,
       radius: 0.2,
-      life: 0.9,
+      life: 1.15,
       hitIds: new Set(),
     });
     this.addFlow(5);
@@ -848,9 +961,30 @@ export class GunFuSimulation {
   }
 
   landBottle(x, z) {
-    this.bottleNoises.push({ id: this.nextId++, x, z, timer: 4 });
+    // Bottles do not pull zombies to a point: every zombie in hearing range
+    // loses the player's trail for 4s and mills around where it heard the noise.
+    const id = this.nextId++;
+    let confused = 0;
+    for (const e of this.enemies) {
+      if (e.type === 'boss') continue;
+      const hearing = e.hearing ?? 14.5;
+      if (Math.hypot(e.x - x, e.z - z) <= hearing) {
+        e.distractedUntil = this.elapsed + 4;
+        e.confuseId = id;
+        e.confuseX = e.x;
+        e.confuseZ = e.z;
+        e.searchX = null;
+        e.searchTimer = 0;
+        confused += 1;
+      }
+    }
     this.emit('bottleLand', { x, z });
-    this.emit('callout', { x, z, text: 'NOISE LURE!', color: '#7dd3fc' });
+    this.emit('callout', {
+      x,
+      z,
+      text: confused > 0 ? 'CONFUSED!' : 'NOISE...',
+      color: confused > 0 ? '#7dd3fc' : '#94a3b8',
+    });
   }
 
   triggerSlide() {
@@ -1155,7 +1289,7 @@ export class GunFuSimulation {
 
     const prevHeal = this.stats.healOnDraft;
     this.equippedNodes.push(node);
-    this.stats = computeGunFuStats(this.equippedNodes);
+    this.stats = this.applyMetaBonuses(computeGunFuStats(this.equippedNodes));
 
     const p = this.player;
     const weapon = this.getWeapon();

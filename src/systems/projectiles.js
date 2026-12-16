@@ -75,7 +75,7 @@ export class ProjectileSystem {
 
       for (let j = this.sim.enemies.length - 1; j >= 0; j -= 1) {
         const e = this.sim.enemies[j];
-        if (e.grabbed || proj.hitIds.has(e.id)) continue;
+        if (!e || e.grabbed || proj.hitIds.has(e.id)) continue;
         const dx = e.x - proj.x;
         const dz = e.z - proj.z;
         const r = e.radius + proj.radius;

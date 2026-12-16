@@ -12,8 +12,9 @@ Double-click `play.bat` (or run `npm install` then `npm run dev` inside `realist
 - `SPACE` — **Combat Knee-Slide** (preserves i-frames, trips zombies)
 - `RMB / Q` — **CQC Shove** (launches zombies into **Domino Knockback** and **Wall-Slam Crush** against buildings/cars/walls)
 - `F` — Toggle Manual Aim vs. Auto-Aim
-- `G` — Throw **Noisemaker Bottle** (lures zombies to the noise for 4s; bottles drop from kills)
+- `G` — Throw **Noisemaker Bottle** (confuses zombies in hearing for 4s — they lose your trail and mill around where they heard it; gunfire snaps them back. Slip past, collect fuses, backstab from behind)
 - Victory screen: `E` — **Stay for Endless Holdout** instead of extracting
+- Title screen: pick **CAMPAIGN** (3 acts, extraction) or **SURVIVAL** (endless streets, score attack). Street layouts are randomized per run seed; every run end earns **scrap** — spend it in the Field Workshop on permanent upgrades.
 
 ## Archived Original Prototype
 

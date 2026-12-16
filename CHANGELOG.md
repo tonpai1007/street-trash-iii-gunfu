@@ -8,11 +8,16 @@ All notable changes to **STREET TRASH III: DEZOMBIFIER** (`realistic-gunfu`) are
 
 - **Unified explosions & burning oil** (`src/systems/explosions.js`): drums, Volatile deaths, and boss slams resolve through one `applyExplosion()` — drum chain-detonation, Volatile blasts now ignite drums, and blasts overlapping oil slicks leave 6s fire zones that damage anything standing in them.
 - **Endless Holdout**: victory screen offers `STAY // ENDLESS [E]` — rooftop timer loops at 60s with wave scaling as score attack; the run record is saved once (extraction time), not double-counted on the eventual death.
-- **Noisemaker bottles**: `G` throws a bottle that lands as a 4s noise lure (generalized from car alarms into one noise-source system targeting). Start with 3, cap 5; refilled by finishers and an 8% drop chance on kills.
+- **Noisemaker bottles**: `G` throws a bottle that lands as a 4s noise lure (generalized from car alarms into one noise-source system targeting). Start with 3, cap 5; refilled by finishers and an 8% drop chance on kills. Bottles no longer attract zombies to a point at all: zombies in hearing range lose the player's trail for 4s and mill around where they heard it (distracted tint), gunfire breaks the confusion outright, and the first hit on a confused zombie from behind backstabs for +50% before it snaps onto the player — a diversion/objective tool, not a kill magnet.
 - **New zombie archetypes**: **Screamer** (telegraphed 0.7s screech that stuns + damages the player in 9 units; tinted red while chanting) and **Crawler** (low/fast; knee-slides pass straight through without staggering). Both join the wave-2+/3+ spawn director; iso sheets are procedural derivations like the rest of the cast.
 - **308 DMR rifle** (`[4]`): data-driven 4th firearm — 55 dmg, 8-round mag, long falloff band, +2 penetration bonus, finite 32-round reserve with kinetic refunds.
+- **Street arena enlarged + lure rework**: street half-extent 26 → 34 (fuses pushed to ±21, corner buildings to ±24); bottles fly ~23 units; zombies investigate per-type hearing radii around a spread ring at reduced speed instead of stacking on one point — lures now separate/pull subsets for objective plays, not just AoE setup.
 - **Seeded RNG** (`src/core/rng.js`, mulberry32 + string hashing): all gameplay rolls (spawns, pellet spread, circuit drafts) run through `sim.rng`; `?seed=` in the URL reproduces a run exactly. Circuit rerolls were already zero-repeat via burned signatures — verified empirically (0 overlaps in 2,000 trials) plus depth/visited/ICD loop brakes.
 - **Headless balance bot** (`scripts/balance_bot.mjs`): seeded auto-play reporting per-weapon survival/kills/accuracy/reserve-fallback vs. the theoretical TTK table.
+
+- **Survival mode** (title toggle): endless street holdout from the first second — no fuses/lift/extraction, waves and set-pieces escalate indefinitely; score = kills/wave/time with persistent best time/score on the profile.
+- **Seeded layout randomization**: street obstacles (building/car jitter), fuse quadrants, oil-slick and drum placement are generated per run from the seeded RNG (validity-checked against obstacle footprints), so `?seed=` reproduces maps too. Rooftop arena stays fixed.
+- **Meta progression**: every run end pays scrap (kills/waves/time/victory) into a persistent profile; the title-screen Field Workshop permanently upgrades Max HP, move speed, or bullet damage (5 ranks each) across runs.
 
 ### Fixed
 

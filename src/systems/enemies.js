@@ -29,14 +29,14 @@ export class EnemySystem {
 
     const hpScale = 1 + (this.sim.wave - 1) * 0.22;
     const defs = {
-      walker: { hp: 36, mass: 70, speed: 3.5, radius: 0.52, damage: 12, xp: 7 },
-      sprinter: { hp: 24, mass: 55, speed: 5.4, radius: 0.45, damage: 10, xp: 9 },
-      bruiser: { hp: 130, mass: 150, speed: 2.3, radius: 0.78, damage: 20, xp: 20 },
-      lunger: { hp: 46, mass: 75, speed: 3.4, radius: 0.52, damage: 16, xp: 14 },
-      volatile: { hp: 40, mass: 85, speed: 3.0, radius: 0.56, damage: 14, xp: 14 },
-      screamer: { hp: 55, mass: 80, speed: 3.2, radius: 0.55, damage: 8, xp: 18 },
-      crawler: { hp: 30, mass: 45, speed: 4.6, radius: 0.38, damage: 9, xp: 12 },
-      boss: { hp: 650, mass: 260, speed: 3.1, radius: 1.15, damage: 25, xp: 100 },
+      walker: { hp: 36, mass: 70, speed: 3.5, radius: 0.52, damage: 12, xp: 7, hearing: 24 },
+      sprinter: { hp: 24, mass: 55, speed: 5.4, radius: 0.45, damage: 10, xp: 9, hearing: 12 },
+      bruiser: { hp: 130, mass: 150, speed: 2.3, radius: 0.78, damage: 20, xp: 20, hearing: 8 },
+      lunger: { hp: 46, mass: 75, speed: 3.4, radius: 0.52, damage: 16, xp: 14, hearing: 18 },
+      volatile: { hp: 40, mass: 85, speed: 3.0, radius: 0.56, damage: 14, xp: 14, hearing: 10 },
+      screamer: { hp: 55, mass: 80, speed: 3.2, radius: 0.55, damage: 8, xp: 18, hearing: 26 },
+      crawler: { hp: 30, mass: 45, speed: 4.6, radius: 0.38, damage: 9, xp: 12, hearing: 20 },
+      boss: { hp: 650, mass: 260, speed: 3.1, radius: 1.15, damage: 25, xp: 100, hearing: 0 },
     };
     const cfg = defs[type] || defs.walker;
 
@@ -51,6 +51,7 @@ export class EnemySystem {
       hp: type === 'boss' ? cfg.hp : Math.round(cfg.hp * hpScale),
       maxHp: type === 'boss' ? cfg.hp : Math.round(cfg.hp * hpScale),
       speed: cfg.speed,
+      hearing: cfg.hearing ?? 14.5,
       radius: cfg.radius,
       damage: cfg.damage,
       xp: cfg.xp,
@@ -70,6 +71,16 @@ export class EnemySystem {
       slamTelegraph: 0,
       screechCooldown: 2.0 + this.sim.rng() * 2,
       screechTimer: 0,
+      searchX: null,
+      searchZ: null,
+      searchTimer: 0,
+      distracted: false,
+      lureNoiseId: null,
+      lureImmuneId: null,
+      distractedUntil: 0,
+      confuseId: null,
+      confuseX: null,
+      confuseZ: null,
     });
   }
 
@@ -95,23 +106,17 @@ export class EnemySystem {
   findActiveNoiseSource(e) {
     if (e.type === 'boss') return null;
     let best = null;
-    let bestDist = 14.5;
+    let bestDist = e.hearing ?? 14.5;
     for (const alarm of this.sim.carAlarms) {
-      if (alarm.alarmTimer <= 0) continue;
+      if (alarm.alarmTimer <= 0 || e.lureImmuneId === alarm.id) continue;
       const d = Math.hypot(alarm.x - e.x, alarm.z - e.z);
       if (d <= bestDist) {
         bestDist = d;
         best = alarm;
       }
     }
-    for (const noise of this.sim.bottleNoises || []) {
-      if (noise.timer <= 0) continue;
-      const d = Math.hypot(noise.x - e.x, noise.z - e.z);
-      if (d <= bestDist) {
-        bestDist = d;
-        best = noise;
-      }
-    }
+    // Car alarms only: bottles do not attract zombies to a point; they confuse
+    // zombies in hearing range where they stand (see sim.landBottle).
     return best;
   }
 
@@ -128,10 +133,47 @@ export class EnemySystem {
       if (e.screechCooldown !== undefined) {
         e.screechCooldown = Math.max(0, e.screechCooldown - dt);
       }
+      if (e.searchTimer !== undefined) {
+        e.searchTimer = Math.max(0, e.searchTimer - dt);
+      }
 
       const alarmTarget = this.sim.findActiveNoiseSource(e);
-      const targetX = alarmTarget ? alarmTarget.x : p.x;
-      const targetZ = alarmTarget ? alarmTarget.z : p.z;
+      const confused = this.sim.elapsed < (e.distractedUntil || 0);
+      let targetX = alarmTarget ? alarmTarget.x : p.x;
+      let targetZ = alarmTarget ? alarmTarget.z : p.z;
+      e.distracted = alarmTarget != null || confused;
+      e.lureNoiseId = alarmTarget ? alarmTarget.id : confused ? e.confuseId : null;
+      const searchCenter = alarmTarget
+        ? alarmTarget
+        : confused
+          ? { x: e.confuseX ?? e.x, z: e.confuseZ ?? e.z }
+          : null;
+      if (searchCenter) {
+        // Mill around the distraction point picking search points, never stack on it.
+        const reachedSearch =
+          e.searchX === null ||
+          Math.hypot(e.searchX - e.x, e.searchZ - e.z) < 0.6;
+        if (reachedSearch || e.searchTimer <= 0) {
+          const ang = this.sim.rng() * Math.PI * 2;
+          const rad = 0.8 + this.sim.rng() * 3;
+          e.searchX = Math.max(
+            -this.sim.arenaHalf + 1,
+            Math.min(this.sim.arenaHalf - 1, searchCenter.x + Math.cos(ang) * rad),
+          );
+          e.searchZ = Math.max(
+            -this.sim.arenaHalf + 1,
+            Math.min(this.sim.arenaHalf - 1, searchCenter.z + Math.sin(ang) * rad),
+          );
+          e.searchTimer = 1.2 + this.sim.rng() * 1.2;
+        }
+        targetX = e.searchX;
+        targetZ = e.searchZ;
+      } else {
+        e.searchX = null;
+        e.searchZ = null;
+        e.searchTimer = 0;
+      }
+      const moveFactor = alarmTarget ? 0.7 : confused ? 0.55 : 1;
 
       const dx = targetX - e.x;
       const dz = targetZ - e.z;
@@ -172,18 +214,19 @@ export class EnemySystem {
             e.type === 'boss' &&
             dist < 5.5 &&
             e.slamCooldown <= 0 &&
-            !alarmTarget
+            !alarmTarget &&
+            !confused
           ) {
             e.slamTelegraph = 0.85;
             e.facingAngle = Math.atan2(dirZ, dirX);
-          } else if (dist < 8.5 && e.lungeCooldown <= 0 && !alarmTarget) {
+          } else if (dist < 8.5 && e.lungeCooldown <= 0 && !alarmTarget && !confused) {
             e.telegraphTimer = 0.65;
             e.lungeDirX = dirX;
             e.lungeDirZ = dirZ;
             e.facingAngle = Math.atan2(dirZ, dirX);
           } else if (dist > 1.8 || !alarmTarget) {
-            e.x += dirX * e.speed * dt;
-            e.z += dirZ * e.speed * dt;
+            e.x += dirX * e.speed * moveFactor * dt;
+            e.z += dirZ * e.speed * moveFactor * dt;
             e.facingAngle = Math.atan2(dirZ, dirX);
           }
         } else if (e.type === 'screamer') {
@@ -199,17 +242,17 @@ export class EnemySystem {
                 this.sim.damagePlayer(6);
               }
             }
-          } else if (dist <= 9 && e.screechCooldown <= 0 && !alarmTarget) {
+          } else if (dist <= 9 && e.screechCooldown <= 0 && !alarmTarget && !confused) {
             e.screechTimer = 0.7;
             e.facingAngle = Math.atan2(dirZ, dirX);
           } else if (dist > 1.8 || !alarmTarget) {
-            e.x += dirX * e.speed * dt;
-            e.z += dirZ * e.speed * dt;
+            e.x += dirX * e.speed * moveFactor * dt;
+            e.z += dirZ * e.speed * moveFactor * dt;
             e.facingAngle = Math.atan2(dirZ, dirX);
           }
         } else if (dist > 1.8 || !alarmTarget) {
-          e.x += dirX * e.speed * dt;
-          e.z += dirZ * e.speed * dt;
+          e.x += dirX * e.speed * moveFactor * dt;
+          e.z += dirZ * e.speed * moveFactor * dt;
           e.facingAngle = Math.atan2(dirZ, dirX);
         }
       }
@@ -259,7 +302,7 @@ export class EnemySystem {
       const pdx = p.x - e.x;
       const pdz = p.z - e.z;
       const minSep = p.radius + e.radius;
-      if (pdx * pdx + pdz * pdz < minSep * minSep && p.invulnTimer <= 0 && e.staggerTimer <= 0) {
+      if (pdx * pdx + pdz * pdz < minSep * minSep && p.invulnTimer <= 0 && e.staggerTimer <= 0 && !e.distracted) {
         this.sim.damagePlayer(e.damage);
       }
     }
@@ -275,7 +318,9 @@ export class EnemySystem {
   }
 
   damage(enemy, rawDamage, bypassArmor = false, hitFromPos = null) {
+    if (!this.sim.enemies.includes(enemy)) return false;
     let dmg = rawDamage;
+    let flankCrit = false;
     if (enemy.type === 'bruiser' && !bypassArmor && enemy.staggerTimer <= 0) {
       if (hitFromPos) {
         const dx = hitFromPos.x - enemy.x;
@@ -287,6 +332,7 @@ export class EnemySystem {
           this.sim.emit('callout', { x: enemy.x, z: enemy.z, text: 'ARMOR BLOCK', color: '#94a3b8' });
         } else if (dot < -0.25) {
           dmg = Math.round(rawDamage * 1.5);
+          flankCrit = true;
           this.sim.emit('callout', { x: enemy.x, z: enemy.z, text: 'FLANK CRIT!', color: '#facc15' });
         } else {
           dmg = Math.max(4, Math.round(rawDamage * 0.65));
@@ -294,6 +340,23 @@ export class EnemySystem {
       } else {
         dmg = Math.max(4, Math.round(rawDamage * 0.5));
       }
+    }
+    if (enemy.distracted && !flankCrit && hitFromPos) {
+      const bdx = hitFromPos.x - enemy.x;
+      const bdz = hitFromPos.z - enemy.z;
+      const blen = Math.hypot(bdx, bdz) || 1;
+      const bdot =
+        Math.cos(enemy.facingAngle) * (bdx / blen) + Math.sin(enemy.facingAngle) * (bdz / blen);
+      if (bdot < -0.25) {
+        dmg = Math.round(dmg * 1.5);
+        this.sim.emit('callout', { x: enemy.x, z: enemy.z, text: 'BACKSTAB!', color: '#fde68a' });
+      }
+    }
+    if (enemy.distracted) {
+      // Any damage snaps this zombie onto the player; it ignores that noise now.
+      enemy.distracted = false;
+      enemy.distractedUntil = 0;
+      if (enemy.lureNoiseId != null) enemy.lureImmuneId = enemy.lureNoiseId;
     }
     if (enemy.type === 'boss' && enemy.staggerTimer > 0) {
       dmg = Math.round(dmg * 1.5);

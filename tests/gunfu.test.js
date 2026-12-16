@@ -210,10 +210,10 @@ describe('GunFuSimulation', () => {
     const sim = new GunFuSimulation();
     sim.startRun();
     sim.enemies = [];
-    // car_s is at (0, 11)
-    sim.player.x = 0;
-    sim.player.z = 6;
-    sim.setCursor(0, 11);
+    const car = sim.obstacles.find((o) => o.id === 'car_s');
+    sim.player.x = car.x;
+    sim.player.z = car.z - Math.sign(car.z) * 5;
+    sim.setCursor(car.x, car.z);
     sim.updateAim();
     sim.firePrimary();
 
@@ -221,7 +221,7 @@ describe('GunFuSimulation', () => {
     const carAlarm = sim.carAlarms.find((a) => a.id === 'car_s');
     expect(carAlarm.alarmTimer).toBeGreaterThan(0);
 
-    sim.spawnEnemy('walker', { x: 4, z: 11 });
+    sim.spawnEnemy('walker', { x: car.x + 4, z: car.z });
     const z = sim.enemies[0];
     expect(sim.findActiveCarAlarm(z)?.id).toBe('car_s');
   });
@@ -317,9 +317,16 @@ describe('GunFuSimulation', () => {
     const fuseTarget = sim.getPrimaryObjectiveTarget();
     expect(fuseTarget).not.toBeNull();
     expect(fuseTarget.kind).toBe('fuse');
-    expect(fuseTarget.x).toBe(10);
-    expect(fuseTarget.z).toBe(10);
-    expect(fuseTarget.dist).toBeCloseTo(Math.hypot(2, 2), 4);
+    const expectedFuse = sim.fuses.reduce(
+      (best, f) => {
+        const d = Math.hypot(f.x - 8, f.z - 8);
+        return !best || d < best.d ? { f, d } : best;
+      },
+      null,
+    ).f;
+    expect(fuseTarget.x).toBeCloseTo(expectedFuse.x, 6);
+    expect(fuseTarget.z).toBeCloseTo(expectedFuse.z, 6);
+    expect(fuseTarget.dist).toBeCloseTo(Math.hypot(expectedFuse.x - 8, expectedFuse.z - 8), 4);
 
     for (const fuse of sim.fuses) {
       sim.player.x = fuse.x;
@@ -728,16 +735,19 @@ describe('Expansion Systems: Explosions, Endless, Lures, New Enemies, Rifle', ()
     sim.startRun();
     sim.enemies = [];
     const [d1, d2, d3] = sim.fuelDrums;
+    const slick = sim.oilSlicks[0];
+    d1.x = slick.x + 2;
+    d1.z = slick.z;
     d2.x = d1.x + 2.5;
     d2.z = d1.z;
 
     sim.detonateDrum(d1);
     expect(d1.alive).toBe(false);
     expect(d2.alive).toBe(false);
-    expect(sim.fireZones.length).toBe(1);
+    expect(sim.fireZones.length).toBeGreaterThan(0);
 
     sim.enemies = [];
-    sim.spawnEnemy('walker', { x: -6.5, z: -6.5 });
+    sim.spawnEnemy('walker', { x: slick.x, z: slick.z });
     const walker = sim.enemies[0];
     const hpBefore = walker.hp;
     sim.updateFireZones(0.8);
@@ -773,22 +783,31 @@ describe('Expansion Systems: Explosions, Endless, Lures, New Enemies, Rifle', ()
     expect(sim.rooftopTimer).toBeGreaterThan(30);
   });
 
-  it('lures zombies to a thrown bottle noise source instead of the player', () => {
+  it('confuses zombies in hearing instead of pulling them to the bottle point', () => {
     const sim = new GunFuSimulation({ seed: 11 });
     sim.startRun();
     sim.enemies = [];
-    sim.spawnEnemy('walker', { x: -4, z: -4 });
+    sim.spawnEnemy('walker', { x: -9, z: -9 });
     const walker = sim.enemies[0];
 
     sim.player.aimAngle = Math.atan2(-6, -6);
     expect(sim.throwBottle()).toBe(true);
     expect(sim.player.bottles).toBe(2);
 
-    for (let i = 0; i < 240; i += 1) sim.update(1 / 60);
+    let bottlePos = null;
+    for (let i = 0; i < 240; i += 1) {
+      sim.update(1 / 60);
+      for (const ev of sim.consumeEvents()) {
+        if (ev.type === 'bottleLand') bottlePos = ev;
+      }
+    }
 
-    expect(sim.bottleNoises.length).toBeGreaterThan(0);
-    expect(walker.x).toBeLessThan(-6);
-    expect(walker.z).toBeLessThan(-6);
+    expect(bottlePos).not.toBeNull();
+    expect(Math.hypot(bottlePos.x, bottlePos.z)).toBeGreaterThan(17);
+    expect(walker.distracted).toBe(true);
+    // Milling around where it heard the bottle, not converged on the bottle.
+    expect(Math.hypot(walker.x - walker.confuseX, walker.z - walker.confuseZ)).toBeLessThan(7);
+    expect(Math.hypot(walker.x - bottlePos.x, walker.z - bottlePos.z)).toBeGreaterThan(6);
   });
 
   it('screams after a telegraph and stuns/damages the player at close range', () => {
@@ -851,5 +870,126 @@ describe('Expansion Systems: Explosions, Endless, Lures, New Enemies, Rifle', ()
     expect(bullet).toBeDefined();
     expect(bullet.penetration).toBe(3);
     expect(Math.hypot(bullet.vx, bullet.vz)).toBeCloseTo(44, 1);
+  });
+
+  it('confuses only zombies whose hearing reaches the bottle (screamer yes, helmeted bruiser no)', () => {
+    const sim = new GunFuSimulation({ seed: 8 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.spawnEnemy('bruiser', { x: 12, z: 0 });
+    sim.spawnEnemy('screamer', { x: 12, z: 0 });
+    const bruiser = sim.enemies.find((e) => e.type === 'bruiser');
+    const screamer = sim.enemies.find((e) => e.type === 'screamer');
+
+    sim.landBottle(0, 0);
+
+    expect(bruiser.distractedUntil).toBe(0);
+    expect(screamer.distractedUntil).toBeGreaterThan(sim.elapsed);
+  });
+
+  it('gunfire breaks bottle confusion so it cannot be used as a kill magnet', () => {
+    const sim = new GunFuSimulation({ seed: 12 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.spawnEnemy('walker', { x: 5, z: 0 });
+    const walker = sim.enemies[0];
+    sim.landBottle(6, 0);
+    expect(walker.distractedUntil).toBeGreaterThan(0);
+
+    sim.player.aimAngle = 0;
+    sim.fireSingleShot();
+
+    expect(walker.distractedUntil).toBe(0);
+  });
+
+  it('backstabs a distracted zombie from behind, then snaps it onto the player', () => {
+    const sim = new GunFuSimulation({ seed: 13 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.spawnEnemy('walker', { x: 6, z: 0 });
+    const walker = sim.enemies[0];
+    sim.landBottle(10, 0);
+
+    for (let i = 0; i < 5; i += 1) sim.update(1 / 60);
+    expect(walker.distracted).toBe(true);
+
+    walker.facingAngle = 0;
+    const hpBefore = walker.hp;
+    sim.damageEnemy(walker, 20, true, { x: 0, z: 0 });
+    expect(hpBefore - walker.hp).toBe(30);
+    expect(walker.distracted).toBe(false);
+    expect(walker.distractedUntil).toBe(0);
+  });
+});
+
+describe('Modes, Seeded Layout & Meta Progression', () => {
+  it('survival mode stays on the street with no fuse/lift progression', () => {
+    const sim = new GunFuSimulation();
+    sim.startRun(42, 'survival');
+    expect(sim.mode).toBe('survival');
+    expect(sim.endless).toBe(true);
+    expect(sim.getPrimaryObjectiveTarget()).toBeNull();
+
+    sim.enemies = [];
+    const fuse = sim.fuses[0];
+    sim.player.x = fuse.x;
+    sim.player.z = fuse.z;
+    sim.updateActProgression(0.05);
+    expect(sim.act).toBe(1);
+    expect(sim.fusesCollected).toBe(0);
+
+    for (let i = 0; i < 120; i += 1) sim.update(1 / 60);
+    expect(sim.state).toBe('PLAYING');
+    expect(sim.getRunScore()).toBeGreaterThan(0);
+  });
+
+  it('generates identical layouts for identical seeds and different layouts for different seeds', () => {
+    const layoutOf = (seed) => {
+      const sim = new GunFuSimulation();
+      sim.startRun(seed);
+      return {
+        obstacles: sim.obstacles,
+        oilSlicks: sim.oilSlicks,
+        fuses: sim.fuses,
+        drums: sim.fuelDrums.map((d) => ({ id: d.id, x: d.x, z: d.z })),
+      };
+    };
+    expect(layoutOf(777)).toEqual(layoutOf(777));
+    expect(layoutOf(777).fuses).not.toEqual(layoutOf(778).fuses);
+  });
+
+  it('keeps every generated layout point inside the arena and out of obstacles', () => {
+    const sim = new GunFuSimulation();
+    sim.startRun(2024);
+    const violations = [];
+    const check = (label, x, z, pad) => {
+      if (Math.abs(x) > sim.arenaHalf - 2 || Math.abs(z) > sim.arenaHalf - 2) {
+        violations.push(`${label} outside arena`);
+      }
+      for (const o of sim.obstacles) {
+        if (Math.abs(x - o.x) <= o.w / 2 + pad && Math.abs(z - o.z) <= o.d / 2 + pad) {
+          violations.push(`${label} inside ${o.id}`);
+        }
+      }
+    };
+    for (const f of sim.fuses) check(f.id, f.x, f.z, 1);
+    for (const s of sim.oilSlicks) check(s.id, s.x, s.z, 1.2);
+    for (const d of sim.fuelDrums) check(d.id, d.x, d.z, 1);
+    expect(violations).toEqual([]);
+  });
+
+  it('applies permanent meta upgrades to player stats at run start and after drafting', () => {
+    const sim = new GunFuSimulation({ seed: 1, meta: { hp: 2, speed: 2, damage: 2 } });
+    sim.startRun();
+    expect(sim.player.maxHp).toBe(120);
+    expect(sim.player.hp).toBe(120);
+    expect(sim.stats.speed).toBeCloseTo(8.2 * 1.06, 6);
+    expect(sim.stats.bulletDamageMult).toBeCloseTo(1.1, 6);
+
+    sim.triggerLevelUp();
+    expect(sim.state).toBe('LEVEL_UP');
+    sim.pickNode(0);
+    expect(sim.player.maxHp).toBeGreaterThanOrEqual(120);
+    expect(sim.stats.bulletDamageMult).toBeGreaterThanOrEqual(1.1);
   });
 });

@@ -170,6 +170,17 @@
         Zero magic. Pure kinetic choreography: shoot through crowds, hurl empty magazines, knee-slide through oil slicks, and shove zombies into walls &amp; each other.
       </p>
 
+      <div id="modeSelectRow" class="weapon-select-row" role="radiogroup" aria-label="Game Mode">
+        <button type="button" class="weapon-btn is-active" data-mode="campaign" role="radio" aria-checked="true">
+          <span class="weapon-btn-name">CAMPAIGN</span>
+          <span class="weapon-btn-meta">3 ACTS · EXTRACTION</span>
+        </button>
+        <button type="button" class="weapon-btn" data-mode="survival" role="radio" aria-checked="false">
+          <span class="weapon-btn-name">SURVIVAL</span>
+          <span class="weapon-btn-meta">ENDLESS STREETS · SCORE ATTACK</span>
+        </button>
+      </div>
+
       <div id="weaponSelectRow" class="weapon-select-row" role="radiogroup" aria-label="Select Starting Firearm">
         <button type="button" class="weapon-btn is-active" data-weapon="pistol_9mm" role="radio" aria-checked="true">
           <span class="weapon-btn-name">[1] 9MM TACTICAL</span>
@@ -189,13 +200,18 @@
         </button>
       </div>
 
+      <div id="metaShop" class="weapon-select-row" aria-label="Field Workshop"></div>
+      <p class="title-sub">
+        <span id="scrapBalance">SCRAP: 0</span> · <span id="profileBests">NO SURVIVAL RUNS YET</span>
+      </p>
+
       <dl class="controls-list">
         <div class="ctrl-row"><dt>WASD</dt><dd>Move</dd></div>
         <div class="ctrl-row"><dt>MOUSE + LMB</dt><dd>Aim &amp; Fire</dd></div>
         <div class="ctrl-row"><dt>SPACE</dt><dd>Knee-Slide</dd></div>
         <div class="ctrl-row"><dt>RMB / Q</dt><dd>CQC Shove / Shield</dd></div>
         <div class="ctrl-row"><dt>R (or LMB @ 0)</dt><dd>Active Reload / Mag Throw</dd></div>
-        <div class="ctrl-row"><dt>G</dt><dd>Throw Noisemaker Bottle (lure)</dd></div>
+        <div class="ctrl-row"><dt>G</dt><dd>Throw Noisemaker Bottle (confuse horde)</dd></div>
         <div class="ctrl-row"><dt>F / ESC</dt><dd>Auto-Aim / Pause</dd></div>
       </dl>
 

@@ -556,7 +556,8 @@ export class GunFuHudController {
     }
 
     let actText = `ACT 1: FUSES ${sim.fusesCollected}/${sim.fusesTotal}`;
-    if (sim.act === 2) actText = 'ACT 2: REACH CENTER LIFT';
+    if (sim.mode === 'survival') actText = `SURVIVAL // WAVE ${sim.wave}`;
+    else if (sim.act === 2) actText = 'ACT 2: REACH CENTER LIFT';
     else if (sim.act === 3) actText = `ACT 3: CHOPPER ${Math.ceil(sim.rooftopTimer)}s`;
     this.setText('actGoal', this.el.hudActGoal, actText);
 

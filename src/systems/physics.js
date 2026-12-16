@@ -14,7 +14,7 @@ export const ISO_BASIS = {
   right: { x: SQRT1_2, z: -SQRT1_2 },
 };
 
-export const ARENA_HALF = 26;
+export const ARENA_HALF = 34;
 export const ROOFTOP_HALF = 16;
 export const WALL_SLAM_MIN_SPEED = 7.0;
 export const DOMINO_MIN_SPEED = 8.5;
@@ -29,10 +29,10 @@ export const ROOFTOP_OBSTACLES = [
 
 export const URBAN_OBSTACLES = [
   // 4 concrete corner buildings
-  { id: 'b_nw', kind: 'building', x: -16, z: -16, w: 6.4, d: 6.4, h: 4.8 },
-  { id: 'b_ne', kind: 'building', x: 16, z: -16, w: 6.4, d: 6.4, h: 5.4 },
-  { id: 'b_sw', kind: 'building', x: -16, z: 16, w: 6.4, d: 6.4, h: 4.4 },
-  { id: 'b_se', kind: 'building', x: 16, z: 16, w: 6.4, d: 6.4, h: 5.0 },
+  { id: 'b_nw', kind: 'building', x: -24, z: -24, w: 6.4, d: 6.4, h: 4.8 },
+  { id: 'b_ne', kind: 'building', x: 24, z: -24, w: 6.4, d: 6.4, h: 5.4 },
+  { id: 'b_sw', kind: 'building', x: -24, z: 24, w: 6.4, d: 6.4, h: 4.4 },
+  { id: 'b_se', kind: 'building', x: 24, z: 24, w: 6.4, d: 6.4, h: 5.0 },
   // 4 stalled urban vehicles
   { id: 'car_n', kind: 'car', x: 0, z: -11, w: 4.2, d: 2.0, h: 1.45, color: 0x3b82f6 },
   { id: 'car_s', kind: 'car', x: 0, z: 11, w: 4.2, d: 2.0, h: 1.45, color: 0x64748b },

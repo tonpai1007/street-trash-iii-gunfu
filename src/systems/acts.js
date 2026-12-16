@@ -18,6 +18,7 @@ export class ActProgression {
   }
 
   getPrimaryObjectiveTarget() {
+    if (this.sim.mode === 'survival') return null;
     const p = this.sim.player;
     if (this.sim.act === 1) {
       let best = null;
@@ -72,6 +73,7 @@ export class ActProgression {
 
   update(dt) {
     const p = this.sim.player;
+    if (this.sim.mode === 'survival') return;
     if (this.sim.act === 1) {
       for (const fuse of this.sim.fuses) {
         if (fuse.collected) continue;
@@ -140,7 +142,6 @@ export class ActProgression {
     this.sim.obstacles = ROOFTOP_OBSTACLES;
     this.sim.oilSlicks = [];
     this.sim.carAlarms = [];
-    this.sim.bottleNoises = [];
     this.sim.fireZones = [];
     this.sim.liftPos.active = false;
     this.sim.rooftopTimer = 60;

@@ -3,7 +3,7 @@ import { SPRITE_PROPS, createSpritePropFactory, setSpriteFrame } from './spriteP
 import { frameIndexForAngle } from './facing.js';
 
 export class GunFuRenderer {
-  constructor(canvas, obstacles, oilSlicks, arenaHalf = 26) {
+  constructor(canvas, obstacles, oilSlicks, arenaHalf = 34) {
     this.canvas = canvas;
     this.frustumSize = 25;
     this.camTarget = new THREE.Vector3(0, 0, 0);
@@ -797,6 +797,8 @@ export class GunFuRenderer {
           sprite.material.color.setHex(0xff9999);
         } else if (e.screechTimer > 0) {
           sprite.material.color.setHex(0xf87171);
+        } else if (e.distracted) {
+          sprite.material.color.setHex(0xfde68a);
         } else if (e.staggerTimer > 0) {
           sprite.material.color.setHex(0x38bdf8);
         } else {
