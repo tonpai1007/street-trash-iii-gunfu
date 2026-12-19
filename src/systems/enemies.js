@@ -27,36 +27,41 @@ export class EnemySystem {
       else { x = t; z = edge; }
     }
 
-    const hpScale = 1 + (this.sim.wave - 1) * 0.22;
+    const hpScale =
+      (1 + (this.sim.wave - 1) * 0.22) * (this.sim.threatLevel === 'menace' ? 1.35 : 1);
     const defs = {
-      walker: { hp: 36, mass: 70, speed: 3.5, radius: 0.52, damage: 12, xp: 7, hearing: 24 },
-      sprinter: { hp: 24, mass: 55, speed: 5.4, radius: 0.45, damage: 10, xp: 9, hearing: 12 },
-      bruiser: { hp: 130, mass: 150, speed: 2.3, radius: 0.78, damage: 20, xp: 20, hearing: 8 },
-      lunger: { hp: 46, mass: 75, speed: 3.4, radius: 0.52, damage: 16, xp: 14, hearing: 18 },
-      volatile: { hp: 40, mass: 85, speed: 3.0, radius: 0.56, damage: 14, xp: 14, hearing: 10 },
-      screamer: { hp: 55, mass: 80, speed: 3.2, radius: 0.55, damage: 8, xp: 18, hearing: 26 },
-      crawler: { hp: 30, mass: 45, speed: 4.6, radius: 0.38, damage: 9, xp: 12, hearing: 20 },
-      boss: { hp: 650, mass: 260, speed: 3.1, radius: 1.15, damage: 25, xp: 100, hearing: 0 },
+      walker: { hp: 36, mass: 70, speed: 1.8, radius: 0.52, damage: 12, xp: 7, hearing: 24 },
+      sprinter: { hp: 24, mass: 55, speed: 2.7, radius: 0.45, damage: 10, xp: 9, hearing: 12 },
+      bruiser: { hp: 130, mass: 150, speed: 1.2, radius: 0.78, damage: 20, xp: 20, hearing: 8 },
+      lunger: { hp: 46, mass: 75, speed: 1.8, radius: 0.52, damage: 16, xp: 14, hearing: 18 },
+      volatile: { hp: 40, mass: 85, speed: 1.6, radius: 0.56, damage: 14, xp: 14, hearing: 10 },
+      screamer: { hp: 55, mass: 80, speed: 1.7, radius: 0.55, damage: 8, xp: 18, hearing: 26 },
+      crawler: { hp: 30, mass: 45, speed: 2.4, radius: 0.38, damage: 9, xp: 12, hearing: 20 },
+      boss: { hp: 650, mass: 260, speed: 1.7, radius: 1.15, damage: 25, xp: 100, hearing: 0 },
     };
     const cfg = defs[type] || defs.walker;
+    const elite = type !== 'boss' && this.sim.rng() < 0.05 + this.sim.wave * 0.005;
+    const eliteHp = elite ? 1.5 : 1;
 
     this.sim.enemies.push({
       id: this.sim.nextId++,
       type,
+      elite,
       x,
       z,
       vx: 0,
       vz: 0,
       mass: cfg.mass,
-      hp: type === 'boss' ? cfg.hp : Math.round(cfg.hp * hpScale),
-      maxHp: type === 'boss' ? cfg.hp : Math.round(cfg.hp * hpScale),
+      hp: type === 'boss' ? cfg.hp : Math.round(cfg.hp * hpScale * eliteHp),
+      maxHp: type === 'boss' ? cfg.hp : Math.round(cfg.hp * hpScale * eliteHp),
       speed: cfg.speed,
       hearing: cfg.hearing ?? 14.5,
       radius: cfg.radius,
-      damage: cfg.damage,
-      xp: cfg.xp,
+      damage: elite ? Math.round(cfg.damage * 1.3) : cfg.damage,
+      xp: elite ? cfg.xp * 2 : cfg.xp,
       facingAngle: 0,
       staggerTimer: 0,
+      downedTimer: 0,
       hitFlash: 0,
       grabbed: false,
       hurled: false,
@@ -71,6 +76,8 @@ export class EnemySystem {
       slamTelegraph: 0,
       screechCooldown: 2.0 + this.sim.rng() * 2,
       screechTimer: 0,
+      spitCooldown: 2.0 + this.sim.rng() * 2,
+      spitTimer: 0,
       searchX: null,
       searchZ: null,
       searchTimer: 0,
@@ -84,11 +91,24 @@ export class EnemySystem {
     });
   }
 
+  getSpawnInterval() {
+    const notoriety = this.sim.getRank().min >= 60;
+    const hot = this.sim.isHotZone();
+    return (
+      Math.max(1.0, 3.0 - this.sim.wave * 0.06) *
+      (notoriety ? 0.8 : 1) *
+      (hot ? 0.75 : 1) *
+      (this.sim.friendlyStart && this.sim.elapsed < 30 ? 1.6 : 1)
+    );
+  }
+
   updateSpawning(dt) {
     this.sim.spawnTimer -= dt;
     if (this.sim.spawnTimer > 0) return;
 
-    const maxEnemies = this.sim.act === 3 ? 12 : 12 + this.sim.wave * 5;
+    const rank = this.sim.getRank();
+    const notoriety = rank.min >= 60; // SAVAGE+
+    const maxEnemies = this.sim.act === 3 ? 8 : 4 + this.sim.wave * 2;
     if (this.sim.enemies.length < maxEnemies) {
       const r = this.sim.rng();
       if (this.sim.wave >= 3 && r < 0.14) this.spawn('volatile');
@@ -96,11 +116,18 @@ export class EnemySystem {
       else if (this.sim.wave >= 2 && r < 0.38) this.spawn('lunger');
       else if (this.sim.wave >= 2 && r < 0.5) this.spawn('bruiser');
       else if (this.sim.wave >= 2 && r < 0.58) this.spawn('crawler');
-      else if (r < 0.65) this.spawn('sprinter');
+      else if (r < 0.65 + (notoriety ? 0.1 : 0)) this.spawn('sprinter');
       else this.spawn('walker');
+
+      // Notoriety elites: one per wave at LEGEND, one extra at ICON
+      if (rank.min >= 80 && this.sim.notorietyWave !== this.sim.wave) {
+        this.sim.notorietyWave = this.sim.wave;
+        this.spawn('bruiser');
+        if (rank.min >= 95) this.spawn('volatile');
+      }
     }
 
-    this.sim.spawnTimer = Math.max(0.32, 1.15 - this.sim.wave * 0.08);
+    this.sim.spawnTimer = this.getSpawnInterval();
   }
 
   findActiveNoiseSource(e) {
@@ -115,8 +142,8 @@ export class EnemySystem {
         best = alarm;
       }
     }
-    // Car alarms only: bottles do not attract zombies to a point; they confuse
-    // zombies in hearing range where they stand (see sim.landBottle).
+    // Car alarms only: they pull listening zombies to the alarm point. Molotovs
+    // instead leave a burning pool handled by fireZones.
     return best;
   }
 
@@ -129,12 +156,21 @@ export class EnemySystem {
 
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.staggerTimer = Math.max(0, e.staggerTimer - dt);
+      e.downedTimer = Math.max(0, (e.downedTimer || 0) - dt);
       e.lungeCooldown = Math.max(0, e.lungeCooldown - dt);
+      e.spitCooldown = Math.max(0, (e.spitCooldown || 0) - dt);
       if (e.screechCooldown !== undefined) {
         e.screechCooldown = Math.max(0, e.screechCooldown - dt);
       }
       if (e.searchTimer !== undefined) {
         e.searchTimer = Math.max(0, e.searchTimer - dt);
+      }
+
+      if (e.downedTimer > 0) {
+        // Prone: cannot move, attack or grab until it gets back up.
+        integrateBody(e, dt, this.sim.oilSlicks);
+        resolveWallCollision(e, this.sim.obstacles, this.sim.arenaHalf);
+        continue;
       }
 
       const alarmTarget = this.sim.findActiveNoiseSource(e);
@@ -205,7 +241,7 @@ export class EnemySystem {
           } else if (e.telegraphTimer > 0) {
             e.telegraphTimer -= dt;
             if (e.telegraphTimer <= 0) {
-              const mult = e.type === 'boss' ? 19.0 : 16.5;
+              const mult = e.type === 'boss' ? 15.0 : 13.0;
               applyImpulse(e, e.lungeDirX, e.lungeDirZ, e.mass * mult);
               if (e.type === 'boss') e.bossCharging = true;
               e.lungeCooldown = e.type === 'boss' ? 4.0 : 3.2;
@@ -217,12 +253,29 @@ export class EnemySystem {
             !alarmTarget &&
             !confused
           ) {
-            e.slamTelegraph = 0.85;
+            e.slamTelegraph = 1.1;
             e.facingAngle = Math.atan2(dirZ, dirX);
           } else if (dist < 8.5 && e.lungeCooldown <= 0 && !alarmTarget && !confused) {
-            e.telegraphTimer = 0.65;
+            e.telegraphTimer = 0.9;
             e.lungeDirX = dirX;
             e.lungeDirZ = dirZ;
+            e.facingAngle = Math.atan2(dirZ, dirX);
+          } else if (dist > 1.8 || !alarmTarget) {
+            e.x += dirX * e.speed * moveFactor * dt;
+            e.z += dirZ * e.speed * moveFactor * dt;
+            e.facingAngle = Math.atan2(dirZ, dirX);
+          }
+        } else if (e.type === 'volatile') {
+          if (e.spitTimer > 0) {
+            e.spitTimer -= dt;
+            e.facingAngle = Math.atan2(dirZ, dirX);
+            if (e.spitTimer <= 0) {
+              e.spitCooldown = 4.5;
+              this.sim.spawnAcidSpit(e, p);
+              this.sim.emit('callout', { x: e.x, z: e.z, text: 'ACID SPIT!', color: '#a3e635' });
+            }
+          } else if (dist <= 9 && e.spitCooldown <= 0 && !alarmTarget && !confused) {
+            e.spitTimer = 0.9;
             e.facingAngle = Math.atan2(dirZ, dirX);
           } else if (dist > 1.8 || !alarmTarget) {
             e.x += dirX * e.speed * moveFactor * dt;
@@ -239,7 +292,7 @@ export class EnemySystem {
               this.sim.emit('callout', { x: e.x, z: e.z, text: 'SCREAMER!', color: '#f87171' });
               if (!alarmTarget && Math.hypot(p.x - e.x, p.z - e.z) <= 9) {
                 p.stunTimer = Math.max(p.stunTimer || 0, 0.55);
-                this.sim.damagePlayer(6);
+                this.sim.damagePlayer(6, e.x, e.z);
               }
             }
           } else if (dist <= 9 && e.screechCooldown <= 0 && !alarmTarget && !confused) {
@@ -282,9 +335,10 @@ export class EnemySystem {
         } else {
           e.staggerTimer = Math.max(e.staggerTimer, 1.3);
         }
+        if (e.type !== 'boss') e.downedTimer = Math.max(e.downedTimer || 0, 1.6);
         this.sim.wallSlams += 1;
         this.sim.grantKineticAmmo(1, 6, 1);
-        this.sim.addFlow(20);
+        this.sim.awardStyle('wall_slam', 20);
         this.sim.triggerCircuit('ON_WALL_SLAM', { enemy: e });
         this.sim.emit('wallSlam', { x: e.x, z: e.z, damage: crushDmg });
         this.sim.emit('feel', { tier: 'medium' });
@@ -292,7 +346,6 @@ export class EnemySystem {
           this.sim.emit('callout', { x: e.x, z: e.z, text: 'VOLATILE SLAM!', color: '#e879f9' });
           this.damage(e, e.hp + 999, true);
         } else {
-          this.sim.emit('callout', { x: e.x, z: e.z, text: `WALL SLAM -${crushDmg}`, color: '#facc15' });
           this.damage(e, crushDmg, true);
         }
         if (this.sim.enemies[i] !== e) continue;
@@ -303,17 +356,24 @@ export class EnemySystem {
       const pdz = p.z - e.z;
       const minSep = p.radius + e.radius;
       if (pdx * pdx + pdz * pdz < minSep * minSep && p.invulnTimer <= 0 && e.staggerTimer <= 0 && !e.distracted) {
-        this.sim.damagePlayer(e.damage);
+        const sep = Math.hypot(pdx, pdz) || 1;
+        const facingDot = Math.cos(p.aimAngle) * (-pdx / sep) + Math.sin(p.aimAngle) * (-pdz / sep);
+        const fromBehind = facingDot < -0.3;
+        if (e.type === 'boss' || e.radius >= 0.7) {
+          this.sim.damagePlayer(fromBehind ? Math.round(e.damage * 1.5) : e.damage, e.x, e.z);
+        } else {
+          this.sim.startZombieGrab(e, fromBehind ? 1.6 : 1.1);
+        }
       }
     }
 
     resolveDominoCollisions(this.sim.enemies, (a, b, dmg) => {
       this.sim.dominoHits += 1;
       this.sim.grantKineticAmmo(1, 4, 1);
-      this.sim.addFlow(15);
+      this.sim.awardStyle('domino', 15);
       this.sim.emit('domino', { x: b.x, z: b.z, damage: dmg });
-      this.sim.emit('callout', { x: b.x, z: b.z, text: `DOMINO -${dmg}`, color: '#38bdf8' });
       this.damage(b, dmg, true);
+      if (b.hp <= 0) this.sim.triggerCircuit('ON_DOMINO_KILL', { enemy: b });
     });
   }
 
@@ -341,6 +401,17 @@ export class EnemySystem {
         dmg = Math.max(4, Math.round(rawDamage * 0.5));
       }
     }
+    if (!flankCrit && !enemy.distracted && hitFromPos && enemy.type !== 'bruiser' && enemy.type !== 'boss') {
+      const fdx = hitFromPos.x - enemy.x;
+      const fdz = hitFromPos.z - enemy.z;
+      const flen = Math.hypot(fdx, fdz) || 1;
+      const fdot =
+        Math.cos(enemy.facingAngle) * (fdx / flen) + Math.sin(enemy.facingAngle) * (fdz / flen);
+      if (fdot < -0.25) {
+        dmg = Math.round(dmg * 1.3);
+        this.sim.emit('callout', { x: enemy.x, z: enemy.z, text: 'FLANK HIT!', color: '#facc15' });
+      }
+    }
     if (enemy.distracted && !flankCrit && hitFromPos) {
       const bdx = hitFromPos.x - enemy.x;
       const bdz = hitFromPos.z - enemy.z;
@@ -363,7 +434,7 @@ export class EnemySystem {
     }
     enemy.hp -= dmg;
     enemy.hitFlash = 0.12;
-    this.sim.emit('hitConfirm', { killed: enemy.hp <= 0 });
+    this.sim.emit('hitConfirm', { killed: enemy.hp <= 0, x: enemy.x, z: enemy.z });
 
     if (enemy.hp <= 0) {
       const idx = this.sim.enemies.indexOf(enemy);
@@ -372,6 +443,17 @@ export class EnemySystem {
         this.sim.player.shieldEnemyId = null;
       }
       this.sim.kills += 1;
+      this.sim.onEnemyKilled(enemy);
+      if (enemy.hurled) this.sim.awardStyle('hurl_kill', 18);
+      this.sim.corpses.push({
+        id: this.sim.nextId++,
+        x: enemy.x,
+        z: enemy.z,
+        radius: Math.max(0.4, enemy.radius * 0.9),
+        hp: Math.max(12, Math.round(enemy.maxHp * 0.4)),
+        type: enemy.type,
+      });
+      if (this.sim.corpses.length > 24) this.sim.corpses.shift();
       this.sim.triggerCircuit('ON_KILL', { enemy });
       this.sim.pickups.push({
         id: this.sim.nextId++,
@@ -380,6 +462,7 @@ export class EnemySystem {
         value: enemy.xp,
         kind: 'xp',
       });
+      const hot = this.sim.isHotZone();
       if (enemy.type !== 'boss' && this.sim.rng() < 0.08) {
         this.sim.pickups.push({
           id: this.sim.nextId++,
@@ -387,6 +470,34 @@ export class EnemySystem {
           z: enemy.z,
           value: 1,
           kind: 'bottle',
+        });
+      }
+      if (enemy.type !== 'boss' && this.sim.rng() < (hot ? 0.3 : 0.15)) {
+        this.sim.pickups.push({
+          id: this.sim.nextId++,
+          x: enemy.x,
+          z: enemy.z,
+          value: 6,
+          kind: 'ammo',
+        });
+      }
+      if (enemy.type !== 'boss' && this.sim.rng() < (hot ? 0.12 : 0.05) + (enemy.elite ? 0.5 : 0)) {
+        this.sim.pickups.push({
+          id: this.sim.nextId++,
+          x: enemy.x,
+          z: enemy.z,
+          value: 25,
+          kind: 'medkit',
+        });
+      }
+      if (enemy.type !== 'boss' && this.sim.rng() < (hot ? 0.2 : 0.1) + (enemy.elite ? 0.3 : 0)) {
+        const kinds = ['bandage', 'painkillers', 'adrenaline'];
+        this.sim.pickups.push({
+          id: this.sim.nextId++,
+          x: enemy.x,
+          z: enemy.z,
+          value: 0,
+          kind: kinds[Math.floor(this.sim.rng() * kinds.length)],
         });
       }
 

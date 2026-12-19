@@ -5,8 +5,8 @@
 | Field | Value |
 |---|---|
 | **Document ID** | `GDD-TDD-001` |
-| **Version** | `1.0` |
-| **Status** | `Concept & Technical Specification` |
+| **Version** | `1.5` |
+| **Status** | `As-Built Prototype Specification` |
 | **Working Title** | `STREET TRASH III: DEZOMBIFIER` (Narrative/Theme Decoupled) |
 | **Genre** | Isometric / Angled-MOBA Physical-Action Horde Roguelite |
 | **Target Platforms** | Steam (PC / Steam Deck), iOS (App Store) |
@@ -26,19 +26,23 @@ A **realistic human vs. zombie** horde survival roguelite set in a grounded mode
 1. **Zero-Magic Physical Action:** No chain lightning, frost novas, fireballs, or fantasy spells. All crowd control and burst damage derive from kinetic impulse, over-penetration, ballistics, stagger, and street hazards.
 2. **Anti-Meta Rewireable Choreography Circuit:** Every level-up synthesizes brand-new `Trigger -> Physical Action + Trade-Off` nodes. Players drag and reorder nodes in a 4-to-6-slot execution chain, making build mastery about live *choreography engineering* rather than memorizing a static wiki meta.
 3. **Telegraphed Spatial Combat:** Enemies paint explicit ground telegraphs and interact with physical cover, oil slicks, vehicles, and walls—eliminating "walk in a wide circle" autopilot gameplay.
+4. **Weighted, Grounded Action:** Every verb carries wind-up, mass and consequence. Style rewards precision, variety and risk, never input spam. No air-juggling, anime flips or damage-sponge dummies that ignore physics.
+5. **Survival Pressure:** Wounds, infection, stamina and scarce supplies mean every mistake leaves a mark. Grabs are dangerous and the horde is never free to wade through.
 
 ### 2.3 Core Run Loop
 
 ```mermaid
 flowchart LR
-    A["Act 1: Street Scavenge (4x4 City Grid)"] --> B["Combat & Circuit Chains"]
+    A["Act 1: Street Scavenge (3x2 Sector Ring)"] --> B["Combat & Circuit Chains"]
     B --> C["XP Level-Up: Synthesize 3 Nodes"]
     C --> D["Draft / Regen (-15 HP) / Rewire Slots"]
     D --> B
-    B --> E["6 Extraction Components Collected"]
+    B --> E["4 Lift Fuses Collected"]
     E --> F["Act 2: Noise-Driven Lift Push"]
-    F --> G["Act 3: Rooftop Holdout (65s + Apex Threat)"]
-    G --> H["Chopper Extraction / Run Summary"]
+    F --> X{"Lift: Bank or Push?"}
+    X -->|Bank| H["Run Summary / Scrap"]
+    X -->|Push x1.5| G["Act 3: Rooftop Holdout (60s + Apex Threat)"]
+    G --> H
 ```
 
 ---
@@ -47,9 +51,10 @@ flowchart LR
 
 ### 3.1 Setting & Three-Act Pacing
 - **Environment:** Rain-slicked metropolitan quarantine sector under military containment lockdown: 4x4 city blocks, narrow service alleys, stalled vehicles, oil slicks, fuel drums, and a high-rise extraction rooftop.
-- **Act 1 (Street Scavenge):** Navigate sightlines and alley chokepoints to recover 6 extraction components before the containment strike timer expires.
-- **Act 2 (Extraction Push):** Gunfire and vehicle detonations escalate horde density; fight back to the central cargo lift.
-- **Act 3 (Rooftop Holdout):** Survive 65 seconds on an exposed helipad with 4 HVAC cover blocks against telegraphed elites and an Apex Infected threat.
+- **Act 1 (Street Scavenge):** Navigate sightlines and alley chokepoints to recover 4 lift fuses before the containment strike timer expires.
+- **Sector Loop:** the street is a 3x2 ring of 6 themed sectors. Crossing an edge swaps the scene to the next sector while the horde, loot and hazards slide with the player (the world reads endless without unbounded coordinates). Sectors 2 and 5 are Hot Zones: faster spawns and richer drops.
+- **Act 2 (Extraction Push):** Gunfire and vehicle detonations escalate horde density; fight back to the central cargo lift, then choose to bank the run or push to the rooftop.
+- **Act 3 (Rooftop Holdout):** Survive 60 seconds on an exposed helipad with 4 HVAC cover blocks against telegraphed elites and an Apex Infected threat.
 
 ### 3.2 Decoupled Content Schema
 All narrative text, district labels, character kits, and weapon names live in static JSON/data tables so theme and story can be swapped without touching simulation or circuit code:
@@ -98,6 +103,8 @@ All narrative text, district labels, character kits, and weapon names live in st
 | `RELOAD_OR_THROW` | `R` | `X` | Reload Button |
 | `CQC_ACTION` | `Q` / `F` | `B` / `RB` | CQC Button |
 | `ULTIMATE` | `Shift` / `V` | `Y` | Ult Button |
+| `FOCUS_BURST` | `X` | `LT` | Focus Button |
+| `BARRICADE` | `C` | — | Build Button |
 | `CIRCUIT_OVERLAY` | `Tab` | `Select` / `Menu` | Loadout HUD Pill |
 
 ### 4.2 Auto-Aim Target Priority Score
@@ -173,6 +180,118 @@ Every dynamic body (`Player`, `Zombie`, `VolatileDrum`, `PushableDumpster`) trac
   - **Oil Slicks:** Circle zones (`r = 75 px`) reducing `k_drag` to `1.5`, causing Sprinters to overshoot and collide.
   - **Fuel Drums & Leaking Cars:** Destructible props (`hp = 60` / `140`). At `0 HP`, detonate in `r = 150 px` with linear falloff `maxDmg * (1 - d / r)` and radial impulse `J = 42000`.
 
+### 5.4 Signature Combat Mechanics (Weight-First Action)
+
+**Weight-First Principle:** this is grounded, cinematic gun-fu, not arcade anime. Every verb has wind-up, weight and consequence, and the style system rewards precision, variety and risk rather than input spam. No air-juggling, no anime flips, no damage-sponge dummies that ignore physics. Timings are tuned slow and readable; the player should feel the mass of every action.
+
+#### 5.4.1 Perfect-Dodge Time Dilation ("Witch Time")
+
+- **Trigger:** `SLIDE` i-frames begin within `PERFECT_DODGE_WINDOW = 0.12s` of a telegraphed attack's impact.
+- **Effect:** enemy and projectile timescale `0.35` for `0.45s`; the player stays at `1.0`.
+- **Reward:** `+15 FLOW`, `adrenaline += 1`, variety window refreshed.
+- **Gate:** once per `6s`, or costs one `adrenaline` charge.
+- **Presentation:** desaturation, vignette, one bass hit.
+- **Invariant:** only triggers while `player.invulnTimer > 0`; a given telegraph can trigger it once.
+
+#### 5.4.2 Grapple & Hurl (Zombie as Ammunition)
+
+- **Grab:** a `STAGGERED` enemy within `GRAB_RANGE = 40px` enters the existing `GRAPPLE_SHIELD` state for up to `2.5s`.
+- **Shield:** soaks one hit using the grabbed enemy's remaining `hp`; player movement is `0.8x` while holding.
+- **Hurl:** release launches the body at `620 px/s` along aim; it carries the grabbed enemy's `mass` and counts as a Domino projectile, inheriting `dominoDepth`.
+- **Impact:** $D = \text{round}(0.20 \cdot m \cdot (v/100))$ on the first body hit, plus normal Domino transfer.
+- **FLOW:** `grab +5`, `hurl_kill +18`; a hurl-triggered Domino awards its normal `domino` FLOW.
+- **Cancels:** grabbing cancels reload; hurl cancels into `SLIDE`.
+
+#### 5.4.3 Improvised Weapons
+
+Street props are pickups that replace the primary weapon until broken or emptied; the gun then returns.
+
+| Weapon | Reach | Arc | Impulse `J` | Durability | `moveId` |
+|---|---|---|---|---|---|
+| Folding Chair | `46px` | `110 deg` | `900` | `3` | `chair_smash` |
+| Steel Pipe | `38px` | `70 deg` | `520` | `5` | `pipe_strike` |
+| Glass Bottle | `30px` | `45 deg` | `300` | `1` | `bottle_smash` |
+| Sawed-Off (1 shell) | `300px` | cone | `700` | `1` | `shotgun_last` |
+| Fire Axe | `52px` | `80 deg` | `1100` | `4` | `axe_chop` |
+
+- Each weapon is a distinct `moveId`, so scavenging feeds the variety economy of §6.5 directly.
+- A shattered bottle also emits a noise ping (§5.3).
+
+#### 5.4.4 Precision Parry
+
+- `CQC_SHOVE` pressed during a melee enemy's wind-up:
+  - **Perfect** (`120ms`): deflect, `staggerTimer = 1.2s`, `+20 FLOW`, `0.5s` counter window.
+  - **Good** (`220ms`): block, no damage, small pushback.
+  - **Miss:** normal shove.
+- White/yellow telegraphs are parryable; red telegraphs must be dodged. Color is the contract.
+
+#### 5.4.5 Notoriety (Heat)
+
+- Rank `SAVAGE`+: spawn rate `+25%`, sprinter share `+10%`.
+- Rank `LEGEND`: one elite per wave.
+- Rank `ICON`: one extra elite.
+- Notoriety follows the current rank and decays with it: the style meter is also a difficulty dial the player opts into.
+
+### 5.5 Stamina & Commitment
+
+- `STAMINA_MAX = 100`, regen `20/s` after a `0.6s` delay; regen scales `1.15x` at `SHARP`+ and `1.3x` at `RELENTLESS`+.
+- Costs: slide `28`, shove `22`, parry `18`, melee light/heavy/finisher `8/12/16`.
+- Slide i-frames `0.12s`; slide stagger `0.45s`.
+- **Cancel windows:** a shove, finisher or parry opens a short window where slide ignores its cooldown; a slide opens a CQC window. Consumed cancels award `cancel_chain` FLOW.
+- A perfect parry opens a CQC cancel so the `0.5s` counter window is actually usable inside the `0.65s` CQC cooldown.
+
+### 5.6 Wounds & Infection
+
+- Every second grab tick bites: `bleedTimer = 5s` (`1.5 HP/s`) and `infection += 20`.
+- At `100` infection (`TURNING`) the player loses `1.5 HP/s` until death or treatment.
+- Medkits restore HP, stop bleeding and remove `30` infection.
+- Wound deaths keep `25%` of the unbanked score, same as any death.
+
+### 5.7 Knockdown & Stomp
+
+- Wall-slams knock non-boss enemies down for `1.6s`; a melee finisher knocks them down for `1.4s`.
+- Downed enemies cannot move, attack or grab, and are skipped by contact damage.
+- CQC on a downed enemy is an instant STOMP (`+25` FLOW) with priority over finisher/shield prompts.
+
+### 5.8 Melee Combo Strings
+
+- Every improvised weapon chains light -> heavy -> finisher:
+  - Damage `0.7x / 1.0x / 1.6x`
+  - Impulse `0.7x / 1.0x / 1.5x`
+  - Stagger `0.5s / 0.9s / 1.3s`
+  - Recovery `0.28s / 0.38s / 0.5s`
+  - Stamina `8 / 12 / 16`
+- The string resets after `1.2s` without a swing; each stage is a distinct `moveId` for the variety economy.
+
+### 5.9 Directional Danger
+
+- Contact from behind deals `1.5x` damage or latches a `1.6s` grab (front grabs are `1.1s`).
+- Shove impulse follows the aim direction.
+- Flank hits on non-bruiser enemies deal `+30%`.
+- Three or more zombies within `2.4` units slows movement `15%`.
+
+### 5.10 Focus Burst
+
+- At `SHARP`+ holding `50+` composure, `FOCUS_BURST` spends `50` for `2s` of `0.4x` enemy/projectile time while the player stays at full speed.
+- Stacks multiplicatively with Witch Time.
+
+### 5.11 Struggle, Corpses & Barricades
+
+- **Grab struggle:** breaking free costs `20` stamina. Without stamina, CQC shaves `0.2s` off the grab timer but does not release you.
+- **Corpse piles:** kills leave corpses (cap `24`). Standing on one slows movement `18%`; bullets destroy them (`hp = max(12, maxHp * 0.4)`).
+- **Barricades:** `C` places a solid `3.2 x 0.8` obstacle where you aim, spending a charge (`1` base, `+1` per BARRICADE KIT workshop rank, max `3`). Placement is rejected when overlapping geometry or outside the arena, and is unavailable on the rooftop. A barricade persists in the sector where it was built.
+
+### 5.12 Panic, Knockdown & Limb Wounds
+
+- **Panic:** `0-100`. `+25` on damage, `+20` on grab, `+15` on bite; decays `6/s`. Aim spread penalty is `panic/100 * (1 - composure/100 * 0.6) * 0.14` plus `0.02` per head-wound level. Painkillers zero it.
+- **Knockdown:** a hit of `20+` damage knocks the player down for `1.4s` with `0.7s` of i-frames; movement and actions are locked. `SPACE` attempts a get-up QTE: inside the `0.2-0.5s` remaining window the player stands with `0.4s` invuln; outside it slips and gains `0.15s`.
+- **Limb wounds:** `arm / leg / head`, severity `0-2`. Bites apply one, cycling slots. Leg: `-10%` speed per level; arm: `+20%` reload per level; head: `+0.02` spread per level. Medkits reduce the worst wound by 1.
+
+### 5.13 Gun Jams & Consumables
+
+- **Condition & jams:** weapon condition starts at `100` and drops `0.35` per shot. Below `60`, each shot has a `((100 - condition)/100) * 5%` jam chance. A jammed gun cannot fire. `R` runs a jam-clear QTE over `0.9s`: pressing inside the `42%-68%` progress zone clears it (costs `10` condition); otherwise the timer is pushed back `0.15s` and the QTE loops.
+- **Consumables:** `bandage` stops bleeding, `painkillers` zeroes panic, `adrenaline` grants `2s` of Focus. They drop from kills, with higher odds in hot zones and from elites.
+
 ---
 
 ## 6. Procedural Choreography Circuit (TDD & Data Schemas)
@@ -195,7 +314,11 @@ type TriggerEvent =
   | 'ON_KILL'
   | 'LOW_MAG'
   | 'HIGH_STREAK'
-  | 'CLOSE_RANGE';
+  | 'CLOSE_RANGE'
+  | 'ON_RANK_UP'
+  | 'ON_RANK_DOWN'
+  | 'ON_FINISHER'
+  | 'ON_DOMINO_KILL';
 
 interface ActionSpec {
   id: string;                 // e.g. 'domino_impulse', 'wall_slam_crush', 'kick_reload', 'steel_ricochet'
@@ -263,20 +386,135 @@ When a gameplay event `E` occurs at timestamp `nowMs`:
 - **`REGEN DRAFT`:** Costs `15 HP` (locked when `player.hp <= 25`), synthesizes 3 fresh cards excluding the current draft's signatures, and plays `sfx.regenDraft()` without re-triggering `sfx.levelUp()`.
 - **`MUTATING LOADOUT` (Obsidian Modifier):** On every Golden Gear / Lift Fuse pickup and on Rooftop transition, `mutatePerks()` replaces every node in `circuit.slots` with a newly synthesized node of matching rarity and recomputes `player` stats cleanly from `baseStats`.
 
+### 6.5 Choreography Rating (COMPOSURE Meter -> Style Rank)
+
+The Choreography Rating is the **performance layer** of the circuit: it scores how expressively the player chains physical verbs. It promotes the prototype's existing `player.flow` meter (`0-100`, decay after `2.6s`) from a flat momentum bar into a ranked, variety-sensitive score multiplier.
+
+#### 6.5.1 Rank Ladder
+
+| Rank | FLOW | Score Mult | Speed Mult | Reload Mult |
+|---|---|---|---|---|
+| `SHAKEN` | `0-19` | `1.00x` | `1.00` | `1.00` |
+| `STEADY` | `20-39` | `1.15x` | `1.00` | `1.00` |
+| `SHARP` | `40-59` | `1.35x` | `1.05` | `1.05` |
+| `LOCKED` | `60-79` | `1.60x` | `1.12` | `1.15` |
+| `RELENTLESS` | `80-94` | `2.00x` | `1.22` | `1.15` |
+| `UNBROKEN` | `95-100` | `2.50x` | `1.30` | `1.20` |
+
+`HOT` / `OVERDRIVE` remain as aliases (`HOT` = `SHARP`+, `OVERDRIVE` = `RELENTLESS`+) so existing HUD classes and tuning hooks at `40` / `80` keep working.
+
+#### 6.5.2 Move IDs & Variety Economy
+
+Every FLOW award carries a `moveId`. Repeats of the same `moveId` inside `VARIETY_WINDOW_MS = 4500` decay:
+
+| Repeat in window | 1st | 2nd | 3rd | 4th | 5th+ |
+|---|---|---|---|---|---|
+| Award scale | `1.0` | `0.6` | `0.3` | `0.1` | `0` |
+
+A fresh `moveId` (not yet used in the current window) also earns a `+2` FLOW variety bonus.
+
+```ts
+interface StyleMoveState {
+  moveId: string;
+  lastUsedAtMs: number;
+  repeatCount: number; // reset when nowMs - lastUsedAtMs > VARIETY_WINDOW_MS
+}
+```
+
+#### 6.5.3 Award Table
+
+| `moveId` | Source event | Base FLOW |
+|---|---|---|
+| `shot_kill` | bullet kill | `8` |
+| `point_blank` | kill at `d <= 160 px` | `12` |
+| `overpenetration` | each extra body pierced | `10` |
+| `ricochet_hit` | bounced round hits | `12` |
+| `slide_trip` | slide trips enemy | `10` |
+| `cqc_shove` | CQC shove connects | `10` |
+| `finisher` | point-blank finisher | `35` |
+| `wall_slam` | wall-slam crush | `20` |
+| `domino` | domino collision | `15` |
+| `mag_throw_hit` | empty-mag hits | `20` |
+| `active_reload` | perfect active reload | `25` |
+| `drum_detonation` | drum/car explosion kill | `18` |
+| `kick_reload` | kick-reload | `18` |
+| `boss_crash` | boss wall crash | `40` |
+| `bottle_throw` | bottle thrown | `5` |
+
+Values already present in the prototype are preserved; the table only formalizes them.
+
+$$\text{award} = \text{base} \cdot \text{repeatScale} + (\text{fresh} ? 2 : 0)$$
+
+#### 6.5.4 Decay, Risk & Rank Loss
+
+- Decay delay `3.5s`, then `-8 FLOW/s` (weight-first pacing; retuned from the prototype's `2.6s` / `11`).
+- **On player damage:** `flow -= 25`, the variety window resets, and the decay delay refreshes. Taking a hit is always worse than not taking it.
+- FLOW clamps to `[0, 100]`.
+
+#### 6.5.5 Scoring & Cash-Out
+
+- **Kill score:** `score += enemy.baseScore * rankMult(rankAtKill)`.
+- **Act cash-out:** at extraction, `score += rankMult * 200`.
+- **Run end:** `scrapEarned = floor(score / 100) + survivalBonus`; `bestSurvivalScore` persists in the profile.
+
+#### 6.5.6 Circuit Integration
+
+The `TriggerEvent` union gains `ON_RANK_UP`, `ON_RANK_DOWN`, `ON_FINISHER` and `ON_DOMINO_KILL`. `ON_RANK_UP` fires once per rank gained and `ON_RANK_DOWN` once per rank lost; both go through the normal `visitedNodeIds` + `MAX_CHAIN_DEPTH` guarantees.
+
+#### 6.5.7 Feedback & HUD
+
+- **Verb wheel:** a ring of `moveId`s beside the FLOW bar; fresh = bright, spent = dimmed.
+- **Rank stamp:** diegetic spray-paint stamp in the world plus a screen-edge tint per rank.
+- **Audio:** one pitch layer per rank, rising.
+- The existing `hudFlowBar` keeps its classes and gains the rank label.
+
+#### 6.5.8 Prototype Implementation Mapping
+
+| Existing | Change |
+|---|---|
+| `addFlow(amount)` | `awardStyle(moveId, base)` owns the repeat table |
+| `getFlowTier()` | `getRank()` returns `{ id, mult, speedMult, reloadMult }`; tiers kept as aliases |
+| `player.flowDecayDelay` | unchanged |
+| `damagePlayer()` | subtract `25` FLOW and reset the variety window |
+| `getRunScore()` | multiply by rank at kill time; add the cash-out |
+| `hudFlowBar` | add verb wheel and rank label |
+
+#### 6.5.9 Invariants
+
+1. Repeated move awards are monotonically non-increasing within a window.
+2. Rank can only rise from a style award.
+3. Damage never raises FLOW.
+4. The score multiplier derives only from rank.
+5. Variety window expiry resets `repeatCount` to `0`.
+6. Behavior is deterministic under an injected clock (Vitest fake timers).
+
+### 6.6 Extraction Banking (Bank-or-Push)
+
+- At each act's extraction point the run summary shows the banked value with `pushMult = 1.0 / 1.5 / 2.25` at the end of acts 1 / 2 / 3.
+- **Extract:** bank the score, convert to scrap, end the run.
+- **Push:** continue playing; the score keeps accumulating and the multiplier keeps climbing.
+- **Death:** you keep `25%` of the unbanked score; banked score is never lost.
+- Survival mode has no banking: endless score only.
+- This gives short runs a gambling spine and makes "one more act?" the central roguelite decision.
+
 ---
 
 ## 7. Enemy Roster, AI & Spatial Performance
 
 ### 7.1 Enemy Archetypes
 
-| Archetype | HP Scale | Mass | Speed | Telegraph / Behavior | Primary Counterplay |
+| Archetype | HP | Mass | Speed (u/s) | Telegraph / Behavior | Primary Counterplay |
 |---|---|---|---|---|---|
-| **Walker** | `36` | `70` | `88–112` | Direct pursuit, grabs at contact | Slide trip, Domino bowling |
-| **Sprinter** | `24` | `55` | `152–174` | Fast flanker; slips on Oil Slicks (`0.18x` drag) | Oil traps, point-blank stagger |
-| **Riot Bruiser** | `135` | `150` | `58` | Frontal armor (`0.5x` non-pierce damage) | Over-penetration, Wall-Slam, CQC kick |
-| **Lunger** | `48` | `75` | `95 / 520` | `0.65s` windup + red ground lane telegraph, then pounces | Side-slide or mid-lunge Shoulder-Check into wall |
-| **Volatile Carrier** | `42` | `85` | `82` | Explodes on death or high-speed Wall-Slam (`r = 110 px`) | Shove/kick into enemy cluster |
-| **Apex Boss (Rooftop)** | `1400` | `300` | `78` | Telegraphed charge lanes + radial shockwave slam | HVAC cover, Wall-Slam windows, Adrenaline Ult |
+| **Walker** | `36` | `70` | `2.3` | Direct pursuit; latches a grab at contact and bites every 2nd tick | Shove off, backpedal, stomp when downed |
+| **Sprinter** | `24` | `55` | `3.4` | Fast flanker; slips on Oil Slicks (`0.18x` drag) | Oil traps, point-blank stagger |
+| **Riot Bruiser** | `130` | `150` | `1.5` | Frontal armor (`0.5x` non-pierce damage) | Over-penetration, Wall-Slam, CQC kick |
+| **Lunger** | `46` | `75` | `2.3` | `0.9s` windup + red ground lane telegraph, then pounces | Side-slide, parry window, mid-lunge Shoulder-Check into wall |
+| **Volatile Carrier** | `40` | `85` | `2.0` | Spits acid (`0.9s` telegraph, `10` dmg); explodes on death or high-speed Wall-Slam | Shove/kick into enemy cluster, dodge the spit |
+| **Screamer** | `55` | `80` | `2.1` | Screams after a `0.7s` telegraph, stunning and damaging nearby players | Kill at range, stay out of its radius |
+| **Crawler** | `30` | `45` | `3.0` | Low, fast, slips under slides | Stomp, point-blank |
+| **Apex Boss (Rooftop)** | `650` | `260` | `2.1` | Telegraphed charge lanes + radial shockwave slam | HVAC cover, Wall-Slam windows, Focus Burst |
+
+- **Elite variants:** a spawn chance for gold-tinted elites with `1.5x` HP, `1.3x` damage, `2x` XP and a guaranteed medkit drop.
 
 ### 7.2 Spatial Hash Grid (`cellSize = 128 px`)
 To keep `O(N)` performance from 200 zombies (Vite) up to 1,000+ zombies (Godot 4):
@@ -336,8 +574,13 @@ flowchart LR
 2. **Circuit Loop Safety:** Firing an event on a 6-slot worst-case cyclic circuit always terminates within `<= 6` node executions and `depth <= 4`.
 3. **Stat Clamp Stress Test:** Installing 30 Obsidian drawback cards never violates any `STAT_CLAMPS` floor/ceiling.
 4. **Physics Bounds:** Domino propagation never exceeds `dominoDepth = 3`; Wall-Slam only triggers when $v_n \ge 220\text{ px/s}$; `SLIDE` never reduces existing hurt `invulnTimer`.
+5. **Choreography Rating:** Repeat awards within a variety window never exceed the first award; FLOW stays in `[0, 100]`; damage always reduces FLOW by exactly `25` (clamped); rank multiplier is monotonic in FLOW.
+6. **Signature Mechanics:** Witch Time only runs during i-frames and never longer than `0.45s` real time; grab only accepts `STAGGERED` enemies; a hurled body inherits its `dominoDepth` and never exceeds it; parry windows are ordered perfect (`120ms`) < good (`220ms`); Notoriety never spawns elites below `LEGEND`.
+7. **Wounds & Downed:** Infection never exceeds `100`; medkits always stop bleeding; downed enemies are skipped by AI and contact damage; a stomp only targets downed enemies.
+8. **QTE Bounds:** a get-up succeeds only inside `[0.2, 0.5]s` of remaining knockdown; a jam clear succeeds only inside `[42%, 68%]` progress; panic stays in `[0, 100]`; limb wounds stay in `[0, 2]`; weapon condition never goes below `0`.
 
 ### 9.2 Playtest Balance KPIs
 - **Draft Diversity:** No single `inputTrigger:action` pair exceeds `15%` pick rate across 20 test runs.
 - **Chain Engagement:** Players trigger `>= 2`-node circuit chains at least 4 times per minute of active combat.
 - **Run Pacing:** Average scavenge + extraction run completes in `4.5–6.0` minutes (accelerated clock) with `>= 1` `REGEN DRAFT` or circuit rewire decision per run.
+- **Style Variety:** Across 20 test runs, no single `moveId` contributes more than `40%` of total FLOW earned, and the median rank during active combat is `>= SLICK`.

@@ -55,7 +55,7 @@ export function applyExplosion(sim, x, z, opts = {}) {
   if (playerDamage > 0) {
     const p = sim.player;
     if (Math.hypot(p.x - x, p.z - z) <= radius && p.invulnTimer <= 0) {
-      sim.damagePlayer(playerDamage);
+      sim.damagePlayer(playerDamage, x, z);
     }
   }
 }
@@ -68,7 +68,7 @@ export function detonateDrum(sim, drum) {
   applyExplosion(sim, drum.x, drum.z, { radius, maxDamage, callout: 'DETONATION!' });
 }
 
-function igniteOilSlicks(sim, x, z, radius) {
+export function igniteOilSlicks(sim, x, z, radius) {
   for (const slick of sim.oilSlicks || []) {
     if (Math.hypot(slick.x - x, slick.z - z) > radius + slick.radius) continue;
     const existing = sim.fireZones.find((f) => f.slickId === slick.id);
@@ -99,7 +99,8 @@ export function updateFireZones(sim, dt) {
       sim.fireZones.splice(i, 1);
       continue;
     }
-    if (zone.pulse >= 0.75) {
+    const interval = zone.tickInterval ?? 0.75;
+    if (zone.pulse >= interval) {
       zone.pulse = 0;
       tickFireZone(sim, zone);
     }
@@ -107,16 +108,18 @@ export function updateFireZones(sim, dt) {
 }
 
 function tickFireZone(sim, zone) {
+  const damage = zone.damage ?? 9;
+  const impulse = zone.impulse ?? 140;
   for (const e of [...sim.enemies]) {
     const dx = e.x - zone.x;
     const dz = e.z - zone.z;
     if (Math.hypot(dx, dz) <= zone.radius) {
-      applyImpulse(e, dx || 1, dz, 140);
-      sim.damageEnemy(e, 9, true);
+      applyImpulse(e, dx || 1, dz, impulse);
+      sim.damageEnemy(e, damage, true);
     }
   }
   const p = sim.player;
   if (Math.hypot(p.x - zone.x, p.z - zone.z) <= zone.radius && p.invulnTimer <= 0) {
-    sim.damagePlayer(8);
+    sim.damagePlayer(zone.playerDamage ?? 8, zone.x, zone.z);
   }
 }

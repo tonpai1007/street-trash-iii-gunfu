@@ -1,6 +1,9 @@
-node_modules/
+﻿node_modules/
 dist/
+dist-pc/
+dist-mobile/
 .vite/
 *.log
 .DS_Store
 Thumbs.db
+dist-pages/

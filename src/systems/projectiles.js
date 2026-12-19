@@ -57,6 +57,19 @@ export class ProjectileSystem {
 
       if (proj.kind === 'bottle') continue;
 
+      if (proj.kind === 'acid') {
+        const p = this.sim.player;
+        const dx = p.x - proj.x;
+        const dz = p.z - proj.z;
+        const r = p.radius + proj.radius;
+        if (dx * dx + dz * dz <= r * r) {
+          this.sim.damagePlayer(proj.damage, proj.originX, proj.originZ);
+          this.sim.emit('callout', { x: p.x, z: p.z, text: 'ACID!', color: '#a3e635' });
+          this.sim.projectiles.splice(i, 1);
+        }
+        continue;
+      }
+
       let consumed = false;
       for (const drum of this.sim.fuelDrums) {
         if (!drum.alive) continue;
@@ -73,6 +86,24 @@ export class ProjectileSystem {
       }
       if (consumed) continue;
 
+      // Bullets clear corpse piles
+      if (proj.kind === 'bullet') {
+        for (let ci = this.sim.corpses.length - 1; ci >= 0; ci -= 1) {
+          const c = this.sim.corpses[ci];
+          const cdx = c.x - proj.x;
+          const cdz = c.z - proj.z;
+          const cr = c.radius + proj.radius;
+          if (cdx * cdx + cdz * cdz <= cr * cr) {
+            c.hp -= proj.damage;
+            if (c.hp <= 0) this.sim.corpses.splice(ci, 1);
+            this.sim.projectiles.splice(i, 1);
+            consumed = true;
+            break;
+          }
+        }
+        if (consumed) continue;
+      }
+
       for (let j = this.sim.enemies.length - 1; j >= 0; j -= 1) {
         const e = this.sim.enemies[j];
         if (!e || e.grabbed || proj.hitIds.has(e.id)) continue;
@@ -82,8 +113,8 @@ export class ProjectileSystem {
         if (dx * dx + dz * dz <= r * r) {
           proj.hitIds.add(e.id);
           if (proj.kind === 'mag') {
-            e.staggerTimer = Math.max(e.staggerTimer, 1.1);
-            this.sim.addFlow(20);
+            e.staggerTimer = Math.max(e.staggerTimer, 0.5);
+            this.sim.awardStyle('mag_throw_hit', 10);
             applyImpulse(e, proj.vx, proj.vz, 380);
             this.sim.damageEnemy(e, proj.damage, true);
             this.sim.projectiles.splice(i, 1);
@@ -132,6 +163,8 @@ export class ProjectileSystem {
       return { nx: 0, nz, obstacle: null };
     }
     for (const obs of this.sim.obstacles) {
+      // Chest-high barricades stop enemy acid but player shots fly over them.
+      if (obs.kind === 'barricade' && proj.kind !== 'acid') continue;
       const hw = obs.w * 0.5 + proj.radius;
       const hd = obs.d * 0.5 + proj.radius;
       const dx = proj.x - obs.x;

@@ -1,6 +1,9 @@
 /**
  * Dirty-checked DOM HUD controller + floating 3D-projected callouts.
  */
+import { JAM_QTE_DURATION, STYLE_VERBS } from '../systems/style.js';
+import { getMeleePropById } from '../systems/weapons.js';
+
 export class GunFuHudController {
   constructor() {
     this.cache = {};
@@ -14,6 +17,8 @@ export class GunFuHudController {
     this.hitMarkerTimer = 0;
     this.selectedCircuitIdx = null;
     this.onCircuitSwap = null;
+    this.touchMode = false;
+    this.touchLeftHanded = false;
 
     this.el = {
       hudLayer: document.getElementById('hudLayer'),
@@ -46,16 +51,23 @@ export class GunFuHudController {
       titleScreen: document.getElementById('titleScreen'),
       pauseModal: document.getElementById('pauseModal'),
       pauseCircuitStrip: document.getElementById('pauseCircuitStrip'),
+      bindList: document.getElementById('bindList'),
+      bindHint: document.getElementById('bindHint'),
       toggleGuideBtn: document.getElementById('toggleGuideBtn'),
       draftModal: document.getElementById('draftModal'),
       draftCircuitStrip: document.getElementById('draftCircuitStrip'),
       draftCardsContainer: document.getElementById('draftCardsContainer'),
       rerollBtn: document.getElementById('rerollBtn'),
+      buildSheet: document.getElementById('buildSheet'),
+      objectiveCard: document.getElementById('objectiveCard'),
+      objectiveCardTitle: document.getElementById('objectiveCardTitle'),
+      objectiveCardSub: document.getElementById('objectiveCardSub'),
       endScreenModal: document.getElementById('endScreenModal'),
       endlessBtn: document.getElementById('endlessBtn'),
       vitalsPanel: document.querySelector('.vitals-panel'),
       hudHpText: document.getElementById('hudHpText'),
       hudHpBar: document.getElementById('hudHpBar'),
+      hudWoundText: document.getElementById('hudWoundText'),
       hudShieldRow: document.getElementById('hudShieldRow'),
       hudShieldText: document.getElementById('hudShieldText'),
       hudAmmoText: document.getElementById('hudAmmoText'),
@@ -67,15 +79,23 @@ export class GunFuHudController {
       hudLevel: document.getElementById('hudLevel'),
       hudXpText: document.getElementById('hudXpText'),
       hudXpBar: document.getElementById('hudXpBar'),
+      hudStaminaBar: document.getElementById('hudStaminaBar'),
       hudFlowLabel: document.getElementById('hudFlowLabel'),
       hudFlowText: document.getElementById('hudFlowText'),
       hudFlowBar: document.getElementById('hudFlowBar'),
+      hudVerbWheel: document.getElementById('hudVerbWheel'),
+      hudMinimap: document.getElementById('hudMinimap'),
+      rankStamp: document.getElementById('rankStamp'),
+      witchTimeOverlay: document.getElementById('witchTimeOverlay'),
+      extractionModal: document.getElementById('extractionModal'),
+      extractionScore: document.getElementById('extractionScore'),
+      extractionMult: document.getElementById('extractionMult'),
       hudActGoal: document.getElementById('hudActGoal'),
       hudWave: document.getElementById('hudWave'),
       hudTime: document.getElementById('hudTime'),
       hudKills: document.getElementById('hudKills'),
-      hudSlideText: document.getElementById('hudSlideText'),
-      hudCqcText: document.getElementById('hudCqcText'),
+      hudScore: document.getElementById('hudScore'),
+      hudBarricadeText: document.getElementById('hudBarricadeText'),
       guideCard: document.getElementById('guideCard'),
       guideStepText: document.getElementById('guideStepText'),
       endTitle: document.getElementById('endTitle'),
@@ -88,6 +108,14 @@ export class GunFuHudController {
       statDominos: document.getElementById('statDominos'),
       statNodes: document.getElementById('statNodes'),
     };
+  }
+
+  setTouchMode(mode) {
+    this.touchMode = Boolean(mode);
+    if (!this.touchMode) return;
+    const hint = 'TAP 2 NODES TO REWIRE CHAIN ORDER';
+    if (this.el.pauseCircuitHint) this.el.pauseCircuitHint.textContent = hint;
+    if (this.el.draftCircuitHint) this.el.draftCircuitHint.textContent = hint;
   }
 
   setText(key, el, text) {
@@ -110,6 +138,10 @@ export class GunFuHudController {
   }
 
   spawnCallout(worldX, worldZ, text, color) {
+    if (this.callouts.length >= 4) {
+      const oldest = this.callouts.shift();
+      oldest.el.remove();
+    }
     const div = document.createElement('div');
     div.className = 'callout-text';
     div.textContent = text;
@@ -121,7 +153,7 @@ export class GunFuHudController {
       y: 1.7,
       z: worldZ,
       life: 0,
-      duration: 0.75,
+      duration: 0.6,
     });
   }
 
@@ -204,11 +236,11 @@ export class GunFuHudController {
         this.el.liveChainTicker.appendChild(sep);
       }
       const item = document.createElement('span');
-      item.textContent = `[${n.tag}] ${n.title}`;
+      item.textContent = `▶ ${n.family || n.tag} · ${n.title}`;
       this.el.liveChainTicker.appendChild(item);
     });
     this.el.liveChainTicker.classList.remove('hidden');
-    this.chainTimer = 1.6;
+    this.chainTimer = 2.6;
   }
 
   showActBanner(title, sub) {
@@ -241,7 +273,9 @@ export class GunFuHudController {
     }
 
     const dAmmo = reloading
-      ? 'RELOAD [R]'
+      ? this.touchMode
+        ? 'RELOAD'
+        : 'RELOAD [R]'
       : p.overPressuredMag
         ? `+FMJ ${p.ammo}`
         : `${p.ammo}`;
@@ -389,12 +423,16 @@ export class GunFuHudController {
       btn.className = 'draft-card';
       btn.innerHTML = `
         <div>
-          <div class="draft-tag">[${idx + 1}] ${card.tag}</div>
+          <div class="draft-tag-row">
+            <span class="draft-tag">[${idx + 1}] ${card.family || card.tag}</span>
+            <span class="draft-rarity is-${card.rarity || 'common'}">${(card.rarity || 'common').toUpperCase()}</span>
+            ${card.isUpgrade ? '<span class="draft-upgrade">UPGRADE</span>' : ''}
+          </div>
           ${card.synergyLabel ? `<div class="draft-synergy">[${card.synergyLabel}]</div>` : ''}
           <div class="draft-name">${card.title}</div>
           <div class="draft-desc">${card.description}</div>
+          ${card.drawbackLabel ? `<div class="draft-tradeoff">${card.drawbackLabel}</div>` : ''}
         </div>
-        ${card.drawbackLabel ? `<div class="draft-tradeoff">${card.drawbackLabel}</div>` : ''}
       `;
       btn.addEventListener('click', () => onPick(idx));
       btn.addEventListener('mouseenter', () => {
@@ -413,17 +451,162 @@ export class GunFuHudController {
     });
   }
 
+  renderMinimap(sim) {
+    const el = this.el.hudMinimap;
+    if (!el) return;
+    if (sim.act === 3) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden');
+    if (!this.minimapBuilt) {
+      this.minimapBuilt = true;
+      for (let i = 0; i < 6; i += 1) {
+        const cell = document.createElement('span');
+        cell.className = 'minimap-cell';
+        el.appendChild(cell);
+      }
+      const dot = document.createElement('span');
+      dot.className = 'minimap-dot';
+      el.appendChild(dot);
+      this.minimapCells = Array.from(el.querySelectorAll('.minimap-cell'));
+      this.minimapDot = dot;
+    }
+    const col = sim.roomIndex % 3;
+    const row = Math.floor(sim.roomIndex / 3);
+    this.minimapCells.forEach((cell, i) => {
+      cell.classList.toggle('is-active', i === sim.roomIndex);
+      cell.classList.toggle('is-hot', sim.isHotZone(i));
+    });
+    const lx = Math.max(0, Math.min(1, sim.player.x / (sim.arenaHalf * 2) + 0.5));
+    const lz = Math.max(0, Math.min(1, sim.player.z / (sim.arenaHalf * 2) + 0.5));
+    this.minimapDot.style.left = `${((col + lx) / 3) * 100}%`;
+    this.minimapDot.style.top = `${((row + lz) / 2) * 100}%`;
+  }
+
+  renderBinds(defs, binds, onRebind) {
+    const el = this.el.bindList;
+    if (!el) return;
+    el.innerHTML = '';
+    for (const [action, label] of defs) {
+      const row = document.createElement('div');
+      row.className = 'bind-row';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'icon-btn';
+      btn.textContent = binds[action] ? binds[action].replace(/^(Key|Digit)/, '') : 'UNBOUND';
+      btn.addEventListener('click', () => onRebind(action));
+      row.append(name, btn);
+      el.appendChild(row);
+    }
+  }
+
+  renderVerbWheel(sim) {
+    const el = this.el.hudVerbWheel;
+    if (!el) return;
+    const states = sim.getStyleVerbStates(STYLE_VERBS.map((v) => v.id));
+    const key = states.map((s) => s.state).join(',');
+    if (this.cache.verbKey === key) return;
+    this.cache.verbKey = key;
+    el.innerHTML = '';
+    states.forEach((s, i) => {
+      if (s.state === 'fresh') return;
+      const chip = document.createElement('span');
+      chip.className = `verb-chip is-${s.state}`;
+      chip.textContent = STYLE_VERBS[i].short;
+      el.appendChild(chip);
+    });
+    el.classList.toggle('hidden', el.childElementCount === 0);
+  }
+
+  showRankStamp(rank, dropped = false) {
+    const el = this.el.rankStamp;
+    if (!el) return;
+    el.textContent = `${dropped ? 'DOWN' : 'RANK'} // ${rank}`;
+    el.className = `rank-stamp ${dropped ? 'is-drop' : 'is-up'}`;
+    void el.offsetWidth;
+    el.classList.add('is-active');
+    clearTimeout(this.rankTimer);
+    this.rankTimer = setTimeout(() => el.classList.remove('is-active'), 900);
+  }
+
+  showWitchTime(durationMs = 450) {
+    const el = this.el.witchTimeOverlay;
+    if (!el) return;
+    el.classList.remove('hidden');
+    clearTimeout(this.witchTimer);
+    this.witchTimer = setTimeout(() => el.classList.add('hidden'), durationMs);
+  }
+
+  showObjectiveCard(title, sub) {
+    const el = this.el.objectiveCard;
+    if (!el) return;
+    if (this.el.objectiveCardTitle) this.el.objectiveCardTitle.textContent = title;
+    if (this.el.objectiveCardSub) this.el.objectiveCardSub.textContent = sub;
+    el.classList.remove('hidden');
+    void el.offsetWidth;
+    el.classList.add('is-active');
+    clearTimeout(this.objectiveTimer);
+    this.objectiveTimer = setTimeout(() => {
+      el.classList.remove('is-active');
+      el.classList.add('hidden');
+    }, 3200);
+  }
+
+  renderBuildSheet(sim) {
+    const el = this.el.buildSheet;
+    if (!el) return;
+    const s = sim.stats || {};
+    const rows = [
+      ['DMG', `×${(s.bulletDamageMult || 1).toFixed(2)}`],
+      ['SPD', (s.speed || 0).toFixed(1)],
+      ['HP', String(s.maxHp || 100)],
+      ['KNOCK', `×${(s.impulseMult || 1).toFixed(2)}`],
+      ['SLAM', `×${(s.wallSlamMult || 1).toFixed(2)}`],
+      ['BOUNCE', String(s.ricochetBounces || 0)],
+      ['PIERCE', String(s.penetration || 1)],
+      ['RELOAD', `×${(s.reloadSpeedMult || 1).toFixed(2)}`],
+      ['MAG', `+${s.bonusAmmo || 0}`],
+      ['SLIDE', `${(s.slideCooldown || 0).toFixed(2)}s`],
+    ];
+    const families = s.familyCounts || {};
+    const setRows = Object.entries(families)
+      .filter(([, n]) => n > 0)
+      .map(
+        ([f, n]) =>
+          `<span class="build-set ${n >= 2 ? 'is-active' : ''}">${f} ${Math.min(n, 2)}/2</span>`
+      )
+      .join('');
+    el.innerHTML =
+      rows.map(([k, v]) => `<span class="build-stat"><b>${k}</b>${v}</span>`).join('') +
+      (setRows ? `<div class="build-sets">${setRows}</div>` : '');
+  }
+
   sync(sim) {
     const isEnd = sim.state === 'GAME_OVER' || sim.state === 'VICTORY';
     const isPaused = sim.state === 'PAUSED';
     const showHud =
-      sim.state === 'PLAYING' || sim.state === 'LEVEL_UP' || isPaused;
+      sim.state === 'PLAYING' || sim.state === 'LEVEL_UP' || isPaused || sim.state === 'EXTRACTION';
 
     this.el.hudLayer.classList.toggle('hidden', !showHud);
     this.el.titleScreen.classList.toggle('hidden', sim.state !== 'TITLE');
     this.el.pauseModal.classList.toggle('hidden', !isPaused);
     this.el.draftModal.classList.toggle('hidden', sim.state !== 'LEVEL_UP');
     this.el.endScreenModal.classList.toggle('hidden', !isEnd);
+    if (this.el.extractionModal) {
+      const offering = sim.state === 'EXTRACTION';
+      this.el.extractionModal.classList.toggle('hidden', !offering);
+      if (offering && sim.pendingExtraction) {
+        this.setText('extractionScore', this.el.extractionScore, `SCORE ${sim.getRunScore()}`);
+        this.setText(
+          'extractionMult',
+          this.el.extractionMult,
+          `PUSH MULT ×${sim.pendingExtraction.pushMult}`
+        );
+      }
+    }
     if (this.el.endlessBtn) {
       this.el.endlessBtn.classList.toggle('hidden', sim.state !== 'VICTORY');
     }
@@ -499,10 +682,17 @@ export class GunFuHudController {
           this.onCircuitSwap
         );
       }
+      this.renderBuildSheet(sim);
       this.setText(
         'guideBtn',
         this.el.toggleGuideBtn,
-        sim.guide.visible ? 'GUIDE: ON [H]' : 'GUIDE: OFF [H]'
+        this.touchMode
+          ? sim.guide.visible
+            ? 'GUIDE: ON'
+            : 'GUIDE: OFF'
+          : sim.guide.visible
+            ? 'GUIDE: ON [H]'
+            : 'GUIDE: OFF [H]'
       );
     }
 
@@ -512,12 +702,35 @@ export class GunFuHudController {
       this.setText(
         'rerollBtn',
         this.el.rerollBtn,
-        canReroll ? 'REROLL (-15 HP) [R]' : 'REROLL LOCKED (NEED >20 HP)'
+        canReroll
+          ? this.touchMode
+            ? 'REROLL (-15 HP)'
+            : 'REROLL (-15 HP) [R]'
+          : 'REROLL LOCKED (NEED >20 HP)'
       );
     }
 
     this.setText('hp', this.el.hudHpText, `${Math.ceil(p.hp)} / ${p.maxHp}`);
     this.el.hudHpBar.style.width = `${Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100))}%`;
+
+    const wounds = [];
+    if (p.bleedTimer > 0) wounds.push('BLEEDING');
+    if ((p.infection || 0) >= 100) wounds.push('TURNING');
+    else if ((p.infection || 0) >= 30) wounds.push(`INFECTED ${Math.round(p.infection)}%`);
+    if ((p.panic || 0) >= 40) wounds.push(`PANIC ${Math.round(p.panic)}%`);
+    if (p.knockdownTimer > 0) wounds.push(this.touchMode ? 'DOWNED — TAP SLIDE' : 'DOWNED [SPACE]');
+    if (p.wounds) {
+      const limbs = [];
+      if (p.wounds.arm > 0) limbs.push(`ARM ${p.wounds.arm}`);
+      if (p.wounds.leg > 0) limbs.push(`LEG ${p.wounds.leg}`);
+      if (p.wounds.head > 0) limbs.push(`HEAD ${p.wounds.head}`);
+      if (limbs.length) wounds.push(limbs.join(' '));
+    }
+    if (this.el.hudWoundText) {
+      const woundText = wounds.join(' · ');
+      this.el.hudWoundText.classList.toggle('hidden', woundText === '');
+      this.setText('wounds', this.el.hudWoundText, woundText);
+    }
 
     const boss = sim.getActiveBoss();
     if (this.el.bossHpBarWrap) {
@@ -537,28 +750,74 @@ export class GunFuHudController {
     const reserve = p.reserves ? p.reserves[p.weaponId] : Infinity;
     const reserveTag = Number.isFinite(reserve) ? `[${reserve}]` : '[INF]';
     const ammoLabel =
-      p.reloadTimer > 0
-        ? 'RELOAD [R]'
-        : p.overPressuredMag
-          ? `${p.ammo} / ${p.maxAmmo} +FMJ`
-          : `${p.ammo} / ${p.maxAmmo} ${reserveTag}`;
-    this.setText('weaponName', this.el.hudWeaponName, sim.getWeapon().name);
+      p.jammed
+        ? this.touchMode
+          ? 'JAMMED — TAP RELOAD'
+          : 'JAMMED [R]'
+        : p.reloadTimer > 0
+          ? this.touchMode
+            ? 'RELOADING'
+            : 'RELOAD [R]'
+          : p.overPressuredMag
+            ? `${p.ammo} / ${p.maxAmmo} +FMJ`
+            : `${p.ammo} / ${p.maxAmmo} ${reserveTag}`;
+    const melee = p.meleeWeapon ? getMeleePropById(p.meleeWeapon.propId) : null;
+    this.setText(
+      'weaponName',
+      this.el.hudWeaponName,
+      melee ? `${melee.name} (${p.meleeWeapon.durability})` : sim.getWeapon().name
+    );
     this.setText('ammo', this.el.hudAmmoText, ammoLabel);
-    this.setText('bottles', this.el.hudBottleText, `BOTTLE ×${p.bottles || 0}`);
+    this.setText(
+      'bottles',
+      this.el.hudBottleText,
+      this.touchMode ? `MOLOTOV ×${p.bottles || 0}` : `G ×${p.bottles || 0}`
+    );
+    this.setText(
+      'barricade',
+      this.el.hudBarricadeText,
+      this.touchMode ? `WALL ×${p.barricades || 0}` : `C ×${p.barricades || 0}`
+    );
     this.el.hudAmmoBar.style.width = `${Math.max(0, Math.min(100, (p.ammo / p.maxAmmo) * 100))}%`;
 
-    const reloading = p.reloadTimer > 0;
-    this.el.activeReloadTrack.classList.toggle('hidden', !reloading);
-    this.el.activeReloadHint.classList.toggle('hidden', !reloading);
-    if (reloading) {
-      const prog = 1 - p.reloadTimer / Math.max(0.01, p.reloadDuration);
-      this.el.activeReloadCursor.style.left = `${Math.max(0, Math.min(98, prog * 100)).toFixed(1)}%`;
+    if (this.el.hudStaminaBar) {
+      this.el.hudStaminaBar.style.width = `${Math.max(0, Math.min(100, (p.stamina / p.maxStamina) * 100))}%`;
     }
 
-    let actText = `ACT 1: FUSES ${sim.fusesCollected}/${sim.fusesTotal}`;
+    const reloading = p.reloadTimer > 0;
+    const jammed = Boolean(p.jammed);
+    this.el.activeReloadTrack.classList.toggle('hidden', !reloading && !jammed);
+    this.el.activeReloadHint.classList.toggle('hidden', !reloading && !jammed);
+    if (jammed) {
+      const prog = 1 - p.jamTimer / JAM_QTE_DURATION;
+      this.el.activeReloadCursor.style.left = `${Math.max(0, Math.min(98, prog * 100)).toFixed(1)}%`;
+      this.setText(
+        'reloadHint',
+        this.el.activeReloadHint,
+        this.touchMode ? 'TAP RELOAD IN GREEN TO CLEAR JAM' : 'PRESS [R] IN GREEN TO CLEAR JAM'
+      );
+    } else if (reloading) {
+      const prog = 1 - p.reloadTimer / Math.max(0.01, p.reloadDuration);
+      this.el.activeReloadCursor.style.left = `${Math.max(0, Math.min(98, prog * 100)).toFixed(1)}%`;
+      this.setText(
+        'reloadHint',
+        this.el.activeReloadHint,
+        this.touchMode ? 'TAP RELOAD IN GREEN FOR +FMJ' : 'PRESS [R] IN GREEN FOR +FMJ'
+      );
+    }
+
+    let actText = sim.altObjective
+      ? `ACT 1: HOLD ZONE ${Math.min(12, Math.floor(sim.holdProgress || 0))}/12s`
+      : `ACT 1: FUSES ${sim.fusesCollected}/${sim.fusesTotal}`;
     if (sim.mode === 'survival') actText = `SURVIVAL // WAVE ${sim.wave}`;
-    else if (sim.act === 2) actText = 'ACT 2: REACH CENTER LIFT';
-    else if (sim.act === 3) actText = `ACT 3: CHOPPER ${Math.ceil(sim.rooftopTimer)}s`;
+    else if (sim.act === 2)
+      actText = sim.altObjective
+        ? `ACT 2: HOLD LIFT ${Math.min(8, Math.floor(sim.liftHoldProgress || 0))}/8s`
+        : 'ACT 2: REACH CENTER LIFT';
+    else if (sim.act === 3)
+      actText = sim.altObjective
+        ? 'ACT 3: KILL THE APEX'
+        : `ACT 3: CHOPPER ${Math.ceil(sim.rooftopTimer)}s`;
     this.setText('actGoal', this.el.hudActGoal, actText);
 
     if (sim.act !== this.lastAct) {
@@ -575,8 +834,9 @@ export class GunFuHudController {
     this.el.hudXpBar.style.width = `${Math.max(0, Math.min(100, (p.xp / p.xpToNext) * 100))}%`;
 
     const flowTier = sim.getFlowTier();
+    const rank = sim.getRank();
     const flowPct = Math.round(p.flow);
-    this.setText('flowLabel', this.el.hudFlowLabel, `FLOW // ${flowTier}`);
+    this.setText('flowLabel', this.el.hudFlowLabel, rank.id);
     this.setText('flowText', this.el.hudFlowText, `${flowPct}%`);
     if (this.el.hudFlowLabel) {
       this.el.hudFlowLabel.className =
@@ -595,21 +855,13 @@ export class GunFuHudController {
             ? 'bar-fill bar-flow is-hot'
             : 'bar-fill bar-flow';
     }
+    this.renderVerbWheel(sim);
+    this.renderMinimap(sim);
 
     this.setText('wave', this.el.hudWave, `WAVE ${sim.wave}`);
     this.setText('time', this.el.hudTime, this.formatTime(sim.elapsed));
     this.setText('kills', this.el.hudKills, `${sim.kills} KILLS`);
-
-    this.setText(
-      'slide',
-      this.el.hudSlideText,
-      p.slideCooldown <= 0 ? 'SLIDE READY' : `SLIDE ${p.slideCooldown.toFixed(1)}s`
-    );
-    this.setText(
-      'cqc',
-      this.el.hudCqcText,
-      p.cqcCooldown <= 0 ? 'SHOVE READY' : `SHOVE ${p.cqcCooldown.toFixed(1)}s`
-    );
+    this.setText('score', this.el.hudScore, `${sim.getRunScore()} PTS`);
 
     for (const slotBtn of this.el.hudWeaponSlots) {
       const wid = slotBtn.dataset.weapon;
@@ -619,6 +871,8 @@ export class GunFuHudController {
           this.setText('slot12g', slotBtn, `[2] 12G (${p.reserves.breacher_12g})`);
         } else if (wid === 'pdw_9') {
           this.setText('slotPdw', slotBtn, `[3] PDW (${p.reserves.pdw_9})`);
+        } else if (wid === 'revolver_357') {
+          this.setText('slot357', slotBtn, `[5] .357 (${p.reserves.revolver_357})`);
         }
       }
     }
@@ -626,11 +880,24 @@ export class GunFuHudController {
     this.el.guideCard.classList.toggle('hidden', !sim.guide.visible);
     if (sim.guide.visible) {
       const g = sim.guide.steps;
-      let nextStep = 'ALL MOVES CLEAR // PRESS [H] TO HIDE';
-      if (!g.moved) nextStep = 'NEXT: MOVE [WASD] (WATCH OIL SLICKS)';
-      else if (!g.shotOrThrow) nextStep = 'NEXT: SHOOT [LMB] & MAG THROW [R]';
-      else if (!g.slid) nextStep = 'NEXT: KNEE-SLIDE [SPACE]';
-      else if (!g.cqcShoved) nextStep = 'NEXT: CQC SHOVE [RMB / Q] INTO WALL';
+      let nextStep = this.touchMode
+        ? 'ALL MOVES CLEAR'
+        : 'ALL MOVES CLEAR // PRESS [H] TO HIDE';
+      if (!g.moved) {
+        nextStep = this.touchMode
+          ? `NEXT: DRAG ${this.touchLeftHanded ? 'RIGHT' : 'LEFT'} SIDE TO MOVE`
+          : 'NEXT: MOVE [WASD] (WATCH OIL SLICKS)';
+      } else if (!g.shotOrThrow) {
+        nextStep = this.touchMode
+          ? 'NEXT: AUTO-FIRE HANDLES SHOOTING'
+          : 'NEXT: SHOOT [LMB] & MAG THROW [R]';
+      } else if (!g.slid) {
+        nextStep = this.touchMode ? 'NEXT: TAP SLIDE' : 'NEXT: KNEE-SLIDE [SPACE]';
+      } else if (!g.cqcShoved) {
+        nextStep = this.touchMode
+          ? 'NEXT: TAP CQC TO SHOVE INTO WALL'
+          : 'NEXT: CQC SHOVE [RMB / Q] INTO WALL';
+      }
       this.setText('guideStep', this.el.guideStepText, nextStep);
     }
   }

@@ -5,7 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:pc": "vite --mode pc",
+    "dev:mobile": "vite --mode mobile",
     "build": "vite build",
+    "build:pc": "vite build --mode pc --outDir dist-pc",
+    "build:mobile": "vite build --mode mobile --outDir dist-mobile",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"

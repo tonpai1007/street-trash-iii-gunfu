@@ -12,7 +12,7 @@ export class ActProgression {
       const rotation = ['SPRINTER_PACK', 'RIOT_PHALANX', 'BLACKOUT'];
       const kind = rotation[sim.eventRotationIndex % rotation.length];
       sim.eventRotationIndex += 1;
-      sim.nextEventAt += 32;
+      sim.nextEventAt += 60;
       this.triggerSetPiece(kind);
     }
   }
@@ -21,6 +21,9 @@ export class ActProgression {
     if (this.sim.mode === 'survival') return null;
     const p = this.sim.player;
     if (this.sim.act === 1) {
+      if (this.sim.altObjective) {
+        return { kind: 'zone', label: 'HOLD ZONE', x: 0, z: 0, dist: Math.hypot(p.x, p.z) };
+      }
       let best = null;
       let bestDist = Infinity;
       for (const fuse of this.sim.fuses) {
@@ -37,11 +40,22 @@ export class ActProgression {
     } else if (this.sim.act === 2 && this.sim.liftPos.active) {
       return {
         kind: 'lift',
-        label: 'CARGO LIFT',
+        label: this.sim.altObjective ? 'HOLD LIFT' : 'CARGO LIFT',
         x: this.sim.liftPos.x,
         z: this.sim.liftPos.z,
         dist: Math.hypot(this.sim.liftPos.x - p.x, this.sim.liftPos.z - p.z),
       };
+    } else if (this.sim.act === 3 && this.sim.altObjective) {
+      const boss = this.sim.getActiveBoss();
+      if (boss) {
+        return {
+          kind: 'boss',
+          label: 'APEX',
+          x: boss.x,
+          z: boss.z,
+          dist: Math.hypot(boss.x - p.x, boss.z - p.z),
+        };
+      }
     }
     return null;
   }
@@ -71,10 +85,34 @@ export class ActProgression {
     }
   }
 
+  enterAct2() {
+    const sim = this.sim;
+    sim.act = 2;
+    sim.liftPos.active = true;
+    sim.emit('actBanner', {
+      act: 2,
+      title: 'ACT 2 // CARGO LIFT ACTIVE',
+      sub: 'REACH CENTER LIFT PAD',
+    });
+    sim.emit('callout', {
+      x: sim.liftPos.x,
+      z: sim.liftPos.z,
+      text: 'CARGO LIFT ACTIVE AT CENTER!',
+      color: '#4ade80',
+    });
+  }
+
   update(dt) {
     const p = this.sim.player;
     if (this.sim.mode === 'survival') return;
     if (this.sim.act === 1) {
+      if (this.sim.altObjective) {
+        if (Math.hypot(p.x, p.z) <= 3.2) {
+          this.sim.holdProgress = Math.min(12, (this.sim.holdProgress || 0) + dt);
+          if (this.sim.holdProgress >= 12) this.enterAct2();
+        }
+        return;
+      }
       for (const fuse of this.sim.fuses) {
         if (fuse.collected) continue;
         if (Math.hypot(p.x - fuse.x, p.z - fuse.z) <= 1.25 + p.radius) {
@@ -91,29 +129,37 @@ export class ActProgression {
             this.sim.triggerLevelUp();
           }
           if (this.sim.fusesCollected >= this.sim.fusesTotal) {
-            this.sim.act = 2;
-            this.sim.liftPos.active = true;
-            this.sim.emit('actBanner', {
-              act: 2,
-              title: 'ACT 2 // CARGO LIFT ACTIVE',
-              sub: 'REACH CENTER LIFT PAD',
-            });
-            this.sim.emit('callout', {
-              x: this.sim.liftPos.x,
-              z: this.sim.liftPos.z,
-              text: 'CARGO LIFT ACTIVE AT CENTER!',
-              color: '#4ade80',
-            });
+            this.enterAct2();
           }
         }
       }
     } else if (this.sim.act === 2) {
-      if (Math.hypot(p.x - this.sim.liftPos.x, p.z - this.sim.liftPos.z) <= this.sim.liftPos.radius) {
-        this.startRooftop();
+      const d = Math.hypot(p.x - this.sim.liftPos.x, p.z - this.sim.liftPos.z);
+      if (d <= this.sim.liftPos.radius) {
+        if (this.sim.altObjective) {
+          this.sim.liftHoldProgress = Math.min(8, (this.sim.liftHoldProgress || 0) + dt);
+          if (this.sim.liftHoldProgress >= 8) {
+            if (!this.sim.offerExtraction(3)) this.startRooftop();
+          }
+        } else if (!this.sim.offerExtraction(3)) {
+          this.startRooftop();
+        }
       }
     } else if (this.sim.act === 3) {
-      this.sim.rooftopTimer = Math.max(0, this.sim.rooftopTimer - dt);
       this.sim.spotlightAngle += dt * 0.9;
+      if (this.sim.altObjective) {
+        if (!this.sim.endless && !this.sim.getActiveBoss()) {
+          this.sim.state = 'VICTORY';
+          this.sim.emit('victory', {
+            elapsed: this.sim.elapsed,
+            wave: this.sim.wave,
+            kills: this.sim.kills,
+            wallSlams: this.sim.wallSlams,
+          });
+        }
+        return;
+      }
+      this.sim.rooftopTimer = Math.max(0, this.sim.rooftopTimer - dt);
       if (this.sim.rooftopTimer <= 0) {
         if (this.sim.endless) {
           this.sim.rooftopTimer = 60;
@@ -168,12 +214,12 @@ export class ActProgression {
     this.sim.emit('actBanner', {
       act: 3,
       title: 'ACT 3 // ROOFTOP EXTRACTION',
-      sub: 'SURVIVE 60S FOR CHOPPER',
+      sub: this.sim.altObjective ? 'ELIMINATE THE APEX INFECTED' : 'SURVIVE 60S FOR CHOPPER',
     });
     this.sim.emit('callout', {
       x: 0,
       z: 0,
-      text: 'ACT 3: ROOFTOP HOLDOUT (60s)',
+      text: this.sim.altObjective ? 'ACT 3: HUNT THE APEX' : 'ACT 3: ROOFTOP HOLDOUT (60s)',
       color: '#facc15',
     });
   }

@@ -28,5 +28,9 @@ export function createRng(seedInput) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   rng.seed = seed >>> 0;
+  rng.getState = () => a >>> 0;
+  rng.setState = (value) => {
+    a = value >>> 0;
+  };
   return rng;
 }

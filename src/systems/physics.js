@@ -14,7 +14,7 @@ export const ISO_BASIS = {
   right: { x: SQRT1_2, z: -SQRT1_2 },
 };
 
-export const ARENA_HALF = 34;
+export const ARENA_HALF = 38;
 export const ROOFTOP_HALF = 16;
 export const WALL_SLAM_MIN_SPEED = 7.0;
 export const DOMINO_MIN_SPEED = 8.5;

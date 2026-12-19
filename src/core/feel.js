@@ -6,15 +6,15 @@
  */
 
 export const FEEL_TIERS = {
-  small: { trauma: 0.14, hitStop: 0, slow: 1.0 },
-  medium: { trauma: 0.36, hitStop: 0.045, slow: 0.08 },
-  large: { trauma: 0.78, hitStop: 0.11, slow: 0.05 },
+  small: { trauma: 0.1, hitStop: 0, slow: 1.0 },
+  medium: { trauma: 0.24, hitStop: 0.03, slow: 0.08 },
+  large: { trauma: 0.5, hitStop: 0.07, slow: 0.05 },
 };
 
 export class FeelController {
   constructor() {
     this.decay = 1.6;
-    this.maxOffset = 0.75;
+    this.maxOffset = 0.5;
     this.strength = 1.0;
     this.reduceShake = false;
     this.reset();

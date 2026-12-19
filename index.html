@@ -2,7 +2,18 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d10" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="description" content="Realistic 3D isometric urban gun-fu survival horror." />
+  <meta name="format-detection" content="telephone=no" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="STREET TRASH III" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <title>STREET TRASH III // 3D Isometric Gun-Fu</title>
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=JetBrains+Mono:wght@500;700;800&display=swap" rel="stylesheet">
 </head>
@@ -28,9 +39,15 @@
     <div id="hitMarker" class="hit-marker hidden" aria-hidden="true"></div>
   </div>
   <div id="lowHpVignette" class="low-hp-vignette hidden" aria-hidden="true"></div>
+  <div id="witchTimeOverlay" class="witch-time-overlay hidden" aria-hidden="true"></div>
+  <div id="rankStamp" class="rank-stamp" aria-hidden="true"></div>
   <div id="actBanner" class="act-banner hidden" aria-hidden="true">
     <div id="actBannerTitle" class="act-banner-title"></div>
     <div id="actBannerSub" class="act-banner-sub"></div>
+  </div>
+  <div id="objectiveCard" class="objective-card hidden" aria-hidden="true">
+    <div id="objectiveCardTitle" class="objective-card-title"></div>
+    <div id="objectiveCardSub" class="objective-card-sub"></div>
   </div>
   <div id="srAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
@@ -57,6 +74,7 @@
           <div class="bar-track bar-track-hp">
             <div id="hudHpBar" class="bar-fill bar-hp" style="width: 100%"></div>
           </div>
+          <div id="hudWoundText" class="wound-text hidden"></div>
 
           <div id="hudShieldRow" class="shield-row hidden">
             <span>HUMAN SHIELD</span>
@@ -75,22 +93,31 @@
             <div id="activeReloadCursor" class="active-reload-cursor" style="left: 0%"></div>
           </div>
           <div id="activeReloadHint" class="active-reload-hint hidden">PRESS [R] IN GREEN FOR +FMJ</div>
+          <div class="quick-resources">
+            <span id="hudBottleText" class="tabular">G ×3</span>
+            <span id="hudBarricadeText" class="tabular">C ×1</span>
+          </div>
 
-          <div class="bar-label-row" style="margin-top: 9px;">
+          <div class="bar-track bar-track-sm hud-stamina-track">
+            <div id="hudStaminaBar" class="bar-fill bar-stamina" style="width: 100%"></div>
+          </div>
+
+          <div class="bar-label-row hud-xp-row" style="margin-top: 9px;">
             <span class="label-xp">LVL <span id="hudLevel">1</span></span>
             <span id="hudXpText" class="tabular">0 / 28 XP</span>
           </div>
-          <div class="bar-track bar-track-sm">
+          <div class="bar-track bar-track-sm hud-xp-bar">
             <div id="hudXpBar" class="bar-fill bar-xp" style="width: 0%"></div>
           </div>
 
-          <div class="bar-label-row" style="margin-top: 9px;">
+          <div class="bar-label-row hud-flow-row" style="margin-top: 9px;">
             <span id="hudFlowLabel" class="label-flow">FLOW // COLD</span>
             <span id="hudFlowText" class="tabular">0%</span>
           </div>
-          <div class="bar-track bar-track-sm">
+          <div class="bar-track bar-track-sm hud-flow-track">
             <div id="hudFlowBar" class="bar-fill bar-flow" style="width: 0%"></div>
           </div>
+          <div id="hudVerbWheel" class="verb-wheel" aria-hidden="true"></div>
         </div>
 
         <!-- Single-Step Contextual Live Guide -->
@@ -107,16 +134,20 @@
         <span id="hudWave" class="pill-wave">WAVE 1</span>
         <span class="pill-sep">|</span>
         <span id="hudTime" class="tabular">00:00</span>
-        <span class="pill-sep">|</span>
-        <span id="hudKills" class="tabular">0 KILLS</span>
+        <span class="pill-sep touch-hide">|</span>
+        <span id="hudKills" class="tabular touch-hide">0 KILLS</span>
+        <span class="pill-sep touch-hide">|</span>
+        <span id="hudScore" class="tabular touch-hide">0 PTS</span>
       </div>
 
       <!-- Top-Right: Essential Combat Toggles -->
       <div class="top-right-btns">
-        <button id="toggleAimBtn" type="button" class="icon-btn">AIM: MANUAL [F]</button>
-        <button id="pauseBtn" type="button" class="icon-btn">PAUSE [ESC]</button>
+        <button id="toggleAimBtn" type="button" class="icon-btn touch-hide">AIM: MANUAL</button>
+        <button id="pauseBtn" type="button" class="icon-btn">PAUSE</button>
       </div>
     </div>
+
+    <div id="hudMinimap" class="minimap hidden" aria-hidden="true"></div>
 
     <div id="bossHpBarWrap" class="boss-bar-wrap hidden">
       <div class="boss-bar-header">
@@ -131,33 +162,12 @@
     <!-- Bottom-Center: Live Circuit Chain Ticker + Weapon Bar + 4 Tactical Controls -->
     <div class="hud-bottom">
       <div id="liveChainTicker" class="live-chain-ticker hidden" aria-hidden="true"></div>
-      <div id="hudWeaponBar" class="hud-weapon-bar" role="radiogroup" aria-label="Active Firearm">
+      <div id="hudWeaponBar" class="hud-weapon-bar touch-hide" role="radiogroup" aria-label="Active Firearm">
         <button type="button" class="hud-weapon-slot is-active" data-weapon="pistol_9mm">[1] 9MM</button>
         <button type="button" class="hud-weapon-slot" data-weapon="breacher_12g">[2] 12G</button>
         <button type="button" class="hud-weapon-slot" data-weapon="pdw_9">[3] PDW-9</button>
         <button type="button" class="hud-weapon-slot" data-weapon="rifle_308">[4] 308</button>
-      </div>
-      <div class="ability-dock">
-        <div class="ability-pill">
-          <span class="ability-key key-amber">LMB</span>
-          <span class="ability-name">FIRE</span>
-        </div>
-        <div class="ability-pill">
-          <span class="ability-key key-amber">R</span>
-          <span class="ability-name">RELOAD / MAG THROW</span>
-        </div>
-        <div class="ability-pill">
-          <span class="ability-key key-cyan">SPACE</span>
-          <span id="hudSlideText" class="ability-name tabular">SLIDE READY</span>
-        </div>
-        <div class="ability-pill">
-          <span class="ability-key key-red">RMB / Q</span>
-          <span id="hudCqcText" class="ability-name tabular">SHOVE READY</span>
-        </div>
-        <div class="ability-pill">
-          <span class="ability-key key-amber">G</span>
-          <span id="hudBottleText" class="ability-name tabular">BOTTLE ×3</span>
-        </div>
+        <button type="button" class="hud-weapon-slot" data-weapon="revolver_357">[5] .357</button>
       </div>
     </div>
   </div>
@@ -181,6 +191,19 @@
         </button>
       </div>
 
+      <div id="specialistSelectRow" class="weapon-select-row" role="radiogroup" aria-label="Select Specialist"></div>
+
+      <div class="weapon-select-row" aria-label="Run Modifiers">
+        <button id="threatBtn" type="button" class="weapon-btn">
+          <span class="weapon-btn-name">THREAT: NORMAL</span>
+          <span class="weapon-btn-meta">CLICK FOR MENACE (+50% SCORE)</span>
+        </button>
+        <button id="dailyBtn" type="button" class="weapon-btn">
+          <span class="weapon-btn-name">DAILY RUN</span>
+          <span class="weapon-btn-meta">SEEDED BY TODAY'S DATE</span>
+        </button>
+      </div>
+
       <div id="weaponSelectRow" class="weapon-select-row" role="radiogroup" aria-label="Select Starting Firearm">
         <button type="button" class="weapon-btn is-active" data-weapon="pistol_9mm" role="radio" aria-checked="true">
           <span class="weapon-btn-name">[1] 9MM TACTICAL</span>
@@ -198,23 +221,39 @@
           <span class="weapon-btn-name">[4] 308 DMR</span>
           <span class="weapon-btn-meta">8 MAG · PIERCING · LONG RANGE</span>
         </button>
+        <button type="button" class="weapon-btn" data-weapon="revolver_357" role="radio" aria-checked="false">
+          <span class="weapon-btn-name">[5] .357 MAGNUM</span>
+          <span class="weapon-btn-meta">6 MAG · HEAVY HIT</span>
+        </button>
       </div>
 
       <div id="metaShop" class="weapon-select-row" aria-label="Field Workshop"></div>
+      <div id="supplyShop" class="weapon-select-row" aria-label="Safehouse Supplies"></div>
       <p class="title-sub">
         <span id="scrapBalance">SCRAP: 0</span> · <span id="profileBests">NO SURVIVAL RUNS YET</span>
       </p>
 
       <dl class="controls-list">
-        <div class="ctrl-row"><dt>WASD</dt><dd>Move</dd></div>
-        <div class="ctrl-row"><dt>MOUSE + LMB</dt><dd>Aim &amp; Fire</dd></div>
-        <div class="ctrl-row"><dt>SPACE</dt><dd>Knee-Slide</dd></div>
-        <div class="ctrl-row"><dt>RMB / Q</dt><dd>CQC Shove / Shield</dd></div>
-        <div class="ctrl-row"><dt>R (or LMB @ 0)</dt><dd>Active Reload / Mag Throw</dd></div>
-        <div class="ctrl-row"><dt>G</dt><dd>Throw Noisemaker Bottle (confuse horde)</dd></div>
-        <div class="ctrl-row"><dt>F / ESC</dt><dd>Auto-Aim / Pause</dd></div>
+        <div class="ctrl-row desktop-only"><dt>WASD</dt><dd>Move</dd></div>
+        <div class="ctrl-row desktop-only"><dt>MOUSE + LMB</dt><dd>Aim &amp; Fire / Swing improvised weapon</dd></div>
+        <div class="ctrl-row desktop-only"><dt>SPACE</dt><dd>Knee-Slide / Get up when downed</dd></div>
+        <div class="ctrl-row desktop-only"><dt>RMB / Q</dt><dd>CQC Shove / Shield / Parry / Stomp</dd></div>
+        <div class="ctrl-row desktop-only"><dt>R (or LMB @ 0)</dt><dd>Active Reload / Mag Throw / Clear Jam</dd></div>
+        <div class="ctrl-row desktop-only"><dt>G</dt><dd>Throw Molotov (burning pool, ignites oil)</dd></div>
+        <div class="ctrl-row desktop-only"><dt>X</dt><dd>Focus Burst (50 composure at SHARP+)</dd></div>
+        <div class="ctrl-row desktop-only"><dt>C</dt><dd>Place timed barricade (blocks enemies, shoot over it)</dd></div>
+        <div class="ctrl-row desktop-only"><dt>F / H / ESC</dt><dd>Auto-Aim / Guide / Pause</dd></div>
+        <div class="ctrl-row desktop-only"><dt>REBIND</dt><dd>Keys can be changed in the pause menu</dd></div>
+        <div class="ctrl-row touch-only"><dt>DRAG ZONE</dt><dd>Move (virtual stick; left or right side)</dd></div>
+        <div class="ctrl-row touch-only"><dt>AUTO-FIRE</dt><dd>Locks nearest target &amp; shoots automatically</dd></div>
+        <div class="ctrl-row touch-only"><dt>BOTTOM CORNER</dt><dd>Tap reload / clear jam, slide, CQC shove</dd></div>
+        <div class="ctrl-row touch-only"><dt>CQC HOLD</dt><dd>Hold CQC to grab a human shield</dd></div>
+        <div class="ctrl-row touch-only"><dt>MORE</dt><dd>Focus burst, timed wall, swap gun, molotov</dd></div>
+        <div class="ctrl-row touch-only"><dt>PAUSE</dt><dd>Touch layout, size, opacity, stick &amp; assist settings</dd></div>
       </dl>
 
+      <button id="continueBtn" type="button" class="secondary-btn hidden">CONTINUE RUN</button>
+      <button id="installBtn" type="button" class="secondary-btn hidden">INSTALL APP</button>
       <button id="startGameBtn" type="button" class="primary-btn">DEPLOY [ENTER]</button>
       <div id="titleRecords" class="title-records hidden"></div>
     </div>
@@ -226,11 +265,29 @@
       <h2 id="pauseTitle" class="modal-title">SECTOR PAUSED</h2>
       <div id="pauseCircuitStrip" class="circuit-strip" aria-label="Installed Choreography Circuit"></div>
       <div id="pauseCircuitHint" class="circuit-hint hidden">CLICK 2 NODES TO REWIRE CHAIN ORDER</div>
+      <div id="buildSheet" class="build-sheet" aria-label="Active build stats"></div>
       <div class="pause-settings">
         <button id="toggleShakeBtn" type="button" class="icon-btn">SHAKE: 100%</button>
         <button id="toggleAudioBtn" type="button" class="icon-btn">SFX: ON</button>
         <button id="toggleGuideBtn" type="button" class="icon-btn">GUIDE: ON [H]</button>
         <button id="toggleResBtn" type="button" class="icon-btn">RES: HIGH</button>
+        <button id="toggleTelegraphBtn" type="button" class="icon-btn">TELEGRAPH: COLOR</button>
+        <button id="toggleMotionBtn" type="button" class="icon-btn">MOTION: FULL</button>
+        <button id="touchHandBtn" type="button" class="icon-btn touch-only">HAND: RIGHT</button>
+        <button id="touchSizeBtn" type="button" class="icon-btn touch-only">SIZE: MEDIUM</button>
+        <button id="touchOpacityBtn" type="button" class="icon-btn touch-only">OPACITY: MEDIUM</button>
+        <button id="touchSensBtn" type="button" class="icon-btn touch-only">STICK: NORMAL</button>
+        <button id="touchHapticsBtn" type="button" class="icon-btn touch-only">HAPTICS: ON</button>
+        <button id="touchAutoSlideBtn" type="button" class="icon-btn touch-only">AUTO-SLIDE: ON</button>
+        <div class="settings-row">
+          <span class="settings-label">MUSIC</span>
+          <input id="musicVolume" type="range" min="0" max="100" value="100" aria-label="Music volume" />
+        </div>
+      </div>
+      <div class="bind-panel">
+        <div class="circuit-hint">KEY BINDINGS</div>
+        <div id="bindList" class="bind-list" aria-label="Key bindings"></div>
+        <div id="bindHint" class="circuit-hint hidden">PRESS A KEY TO REBIND [ESC CANCEL]</div>
       </div>
       <div class="pause-actions">
         <button id="resumeBtn" type="button" class="primary-btn">RESUME [ESC]</button>
@@ -248,6 +305,24 @@
       <div id="draftCardsContainer" class="draft-grid"></div>
       <div class="draft-footer">
         <button id="rerollBtn" type="button" class="secondary-btn">REROLL (-15 HP) [R]</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BANK-OR-PUSH EXTRACTION MODAL -->
+  <div id="extractionModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="extractionTitle">
+    <div class="modal-card">
+      <h2 id="extractionTitle" class="modal-title">EXTRACTION POINT</h2>
+      <p class="title-sub">
+        The cargo lift is live. Bank the run now, or push onto the rooftop for a score multiplier.
+      </p>
+      <div class="end-stats">
+        <div class="stat-cell"><span>SCORE</span><b id="extractionScore" class="tabular">SCORE 0</b></div>
+        <div class="stat-cell"><span>PUSH</span><b id="extractionMult" class="tabular">PUSH MULT ×1.5</b></div>
+      </div>
+      <div class="pause-actions">
+        <button id="bankBtn" type="button" class="primary-btn">EXTRACT // BANK [B]</button>
+        <button id="pushBtn" type="button" class="secondary-btn">PUSH // ROOFTOP [P]</button>
       </div>
     </div>
   </div>

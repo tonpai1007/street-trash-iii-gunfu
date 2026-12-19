@@ -12,22 +12,155 @@ import {
   createCircuitCompiler,
   dispatchCircuitEvent,
 } from './circuit.js';
-import { getWeaponById } from './weapons.js';
+import { getMeleePropById, getWeaponById, MELEE_COMBO_STAGES } from './weapons.js';
 import { createRng } from '../core/rng.js';
+import { SPECIALISTS, getSpecialistById } from '../core/specialists.js';
 import { EnemySystem } from './enemies.js';
 import { ProjectileSystem } from './projectiles.js';
 import { ActProgression } from './acts.js';
 import {
   applyExplosion as explodeAt,
   detonateDrum as detonateDrumInSim,
+  igniteOilSlicks,
   updateFireZones as updateFireZonesInSim,
 } from './explosions.js';
+import {
+  DAMAGE_FLOW_PENALTY,
+  FRESH_MOVE_BONUS,
+  GOOD_PARRY_WINDOW,
+  JAM_QTE_DURATION,
+  PERFECT_DODGE_WINDOW,
+  PERFECT_PARRY_WINDOW,
+  STYLE_DECAY_DELAY,
+  STYLE_DECAY_PER_SEC,
+  VARIETY_WINDOW_SEC,
+  WITCH_TIME_COOLDOWN,
+  WITCH_TIME_DURATION,
+  WITCH_TIME_RANGE,
+  WITCH_TIME_TIMESCALE,
+  rankForFlow,
+  repeatScaleFor,
+} from './style.js';
 
 export const DEFAULT_DRUMS = [
   { id: 'drum_1', x: -5.5, z: -2.0 },
   { id: 'drum_2', x: 5.5, z: 2.0 },
   { id: 'drum_3', x: -3.0, z: 7.5 },
   { id: 'drum_4', x: 3.0, z: -7.5 },
+];
+
+export const SLIDE_SPEED = 9.0;
+export const BARRICADE_DURATION = 8;
+export const MOLOTOV_RADIUS = 2.8;
+export const MOLOTOV_DURATION = 4.2;
+
+/** True when the segment between two ground points crosses blocking cover. */
+function segmentBlockedByObstacle(x1, z1, x2, z2, obs) {
+  const hw = obs.w * 0.5 + 0.08;
+  const hd = obs.d * 0.5 + 0.08;
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  let tMin = 0;
+  let tMax = 1;
+  if (Math.abs(dx) < 1e-6) {
+    if (x1 < obs.x - hw || x1 > obs.x + hw) return false;
+  } else {
+    let t1 = (obs.x - hw - x1) / dx;
+    let t2 = (obs.x + hw - x1) / dx;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+  if (Math.abs(dz) < 1e-6) {
+    if (z1 < obs.z - hd || z1 > obs.z + hd) return false;
+  } else {
+    let t1 = (obs.z - hd - z1) / dz;
+    let t2 = (obs.z + hd - z1) / dz;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+  return tMin <= tMax;
+}
+
+export const SECTOR_NAMES = [
+  'DINER BLOCK',
+  'PAWN ROW',
+  'PARKING DECK',
+  'CLINIC ST',
+  'LIQUOR LANE',
+  'TRANSIT YARD',
+];
+
+export const STAMINA_MAX = 100;
+export const STAMINA_COSTS = { slide: 28, shove: 22, parry: 18 };
+export const STAMINA_REGEN_PER_SEC = 20;
+export const GRAB_BREAK_STAMINA = 20;
+
+export const KNOCKDOWN_TIME = 1.4;
+export const GET_UP_WINDOW_MIN = 0.2;
+export const GET_UP_WINDOW_MAX = 0.5;
+export const PANIC_DECAY_PER_SEC = 6;
+export const PANIC_SPREAD_MAX = 0.14;
+
+/** Mutable run fields captured by serializeRun(). */
+const SAVE_FIELDS = [
+  'mode',
+  'specialistId',
+  'threatLevel',
+  'elapsed',
+  'wave',
+  'kills',
+  'wallSlams',
+  'dominoHits',
+  'nextId',
+  'styleScore',
+  'pushMult',
+  'pendingExtraction',
+  'altObjective',
+  'holdProgress',
+  'liftHoldProgress',
+  'act',
+  'arenaHalf',
+  'fusesCollected',
+  'fusesTotal',
+  'rooftopTimer',
+  'spotlightAngle',
+  'endless',
+  'blackoutTimer',
+  'spawnTimer',
+  'drumRespawnTimer',
+  'eventRotationIndex',
+  'nextEventAt',
+  'roomIndex',
+  'roomCooldown',
+  'switchCooldown',
+  'specialistPools',
+  'notorietyWave',
+  'witchTimeTimer',
+  'witchTimeCooldown',
+  'player',
+  'enemies',
+  'projectiles',
+  'pickups',
+  'corpses',
+  'fuses',
+  'fuelDrums',
+  'fireZones',
+  'carAlarms',
+  'obstacles',
+  'oilSlicks',
+  'stats',
+  'equippedNodes',
+  'pendingDraft',
+  'liftPos',
+  'keys',
+  'cursor',
+  'inputBuffer',
+  'guide',
+  'selectedWeaponId',
 ];
 
 export const DEFAULT_FUSES = [
@@ -42,9 +175,22 @@ export class GunFuSimulation {
     this.rng = createRng(options.seed);
     this.runSeed = this.rng.seed;
     this.mode = options.mode === 'survival' ? 'survival' : 'campaign';
+    this.specialistId = options.specialist || 'operator';
+    this.specialistPools = {};
     const meta = options.meta || {};
     const rank = (v) => Math.max(0, Math.min(5, Math.floor(Number(v) || 0)));
-    this.metaUpgrades = { hp: rank(meta.hp), speed: rank(meta.speed), damage: rank(meta.damage) };
+    this.metaUpgrades = {
+      hp: rank(meta.hp),
+      speed: rank(meta.speed),
+      damage: rank(meta.damage),
+      barricade: rank(meta.barricade),
+    };
+    this.threatLevel = options.threat === 'menace' ? 'menace' : 'normal';
+    // Mobile/touch mode: auto-aim and auto-fire at nearest target (only while a target is in range).
+    this.autoShoot = options.autoShoot === true;
+    // Touch assist: dodge telegraphed lunges/slams and pull small drops from farther away.
+    this.autoSlide = options.autoSlide ?? this.autoShoot;
+    this.autoPickup = options.autoPickup ?? this.autoShoot;
     this.compiler = createCircuitCompiler(this.rng);
     this.enemySystem = new EnemySystem(this);
     this.projectileSystem = new ProjectileSystem(this);
@@ -52,8 +198,7 @@ export class GunFuSimulation {
     this.reset();
   }
 
-  generateStreetLayout() {
-    const rng = this.rng;
+  generateStreetLayout(rng = this.rng) {
     const half = ARENA_HALF;
     const obstacles = URBAN_OBSTACLES.map((o) => {
       const copy = { ...o };
@@ -139,15 +284,82 @@ export class GunFuSimulation {
     return stats;
   }
 
+  /** Scatter one of each improvised weapon on the street, clear of obstacles. */
+  spawnMeleePickups() {
+    for (const propId of ['chair', 'pipe', 'axe', 'sawed_off', 'machete']) {
+      for (let tries = 0; tries < 30; tries += 1) {
+        const x = (this.rng() * 2 - 1) * (this.arenaHalf - 3);
+        const z = (this.rng() * 2 - 1) * (this.arenaHalf - 3);
+        const blocked = this.obstacles.some(
+          (o) => Math.abs(x - o.x) <= o.w / 2 + 1.5 && Math.abs(z - o.z) <= o.d / 2 + 1.5
+        );
+        if (blocked) continue;
+        this.pickups.push({ id: this.nextId++, x, z, kind: 'melee', propId, value: 0 });
+        break;
+      }
+    }
+  }
+
   getRunScore() {
-    return this.kills * 10 + Math.max(0, this.wave - 1) * 150 + Math.floor(this.elapsed);
+    const threatMult = this.threatLevel === 'menace' ? 1.5 : 1;
+    return (
+      (Math.round(this.styleScore * this.pushMult) +
+        Math.max(0, this.wave - 1) * 150 +
+        Math.floor(this.elapsed)) *
+      threatMult
+    );
+  }
+
+  /** Snapshot the live run as JSON (Set fields are encoded) for save/resume. */
+  serializeRun() {
+    const fields = {};
+    for (const key of SAVE_FIELDS) fields[key] = this[key];
+    return JSON.stringify(
+      { v: 1, runSeed: this.runSeed, rngState: this.rng.getState(), fields },
+      (key, value) => (value instanceof Set ? { __set: [...value] } : value)
+    );
+  }
+
+  /** Restore a snapshot produced by serializeRun() into this instance. */
+  restoreRun(json) {
+    try {
+      const data = JSON.parse(json, (key, value) =>
+        value && typeof value === 'object' && Array.isArray(value.__set)
+          ? new Set(value.__set)
+          : value
+      );
+      if (!data || data.v !== 1 || !data.fields) return false;
+      for (const [key, value] of Object.entries(data.fields)) this[key] = value;
+      this.runSeed = data.runSeed;
+      this.rng.setState(data.rngState);
+      this.state = 'PLAYING';
+      this.firingHeld = false;
+      this.events = [];
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   reset() {
     this.state = 'TITLE'; // TITLE | PLAYING | PAUSED | LEVEL_UP | GAME_OVER | VICTORY
     this.elapsed = 0;
+    this.witchTimeTimer = 0;
+    this.witchTimeCooldown = 0;
+    this.focusTimer = 0;
     this.wave = 1;
     this.kills = 0;
+    this.styleScore = 0;
+    this.notorietyWave = 0;
+    this.pushMult = 1;
+    this.pendingExtraction = null;
+    this.roomIndex = 0;
+    this.roomCooldown = 0;
+    this.switchCooldown = 0;
+    this.specialistPools = {};
+    this.altObjective = createRng(`${this.runSeed}:objective`)() < 0.5;
+    this.holdProgress = 0;
+    this.liftHoldProgress = 0;
     this.wallSlams = 0;
     this.dominoHits = 0;
     this.nextId = 1;
@@ -158,6 +370,13 @@ export class GunFuSimulation {
     const layout = this.generateStreetLayout();
     this.obstacles = layout.obstacles;
     this.oilSlicks = layout.oilSlicks;
+    // A 3x2 ring of 6 street sectors: crossing an edge swaps the scene.
+    // Sector layouts use their own derived RNG so the run's main stream is untouched.
+    this.streetRooms = [{ obstacles: layout.obstacles, oilSlicks: layout.oilSlicks }];
+    for (let i = 1; i < 6; i += 1) {
+      const room = this.generateStreetLayout(createRng(`${this.runSeed}:sector:${i}`));
+      this.streetRooms.push({ obstacles: room.obstacles, oilSlicks: room.oilSlicks });
+    }
 
     this.fuses = layout.fuses.map((f) => ({ ...f, collected: false }));
     this.fusesCollected = 0;
@@ -184,7 +403,7 @@ export class GunFuSimulation {
     const startWeapon = getWeaponById(this.selectedWeaponId);
 
     this.blackoutTimer = 0;
-    this.nextEventAt = 32;
+    this.nextEventAt = 60;
     this.eventRotationIndex = 0;
     this.inputBuffer = { slide: 0, cqc: 0 };
 
@@ -195,10 +414,35 @@ export class GunFuSimulation {
       vz: 0,
       mass: 75,
       radius: 0.58,
-      hp: this.stats.maxHp,
-      maxHp: this.stats.maxHp,
+      hp: Math.round(this.stats.maxHp * this.getSpecialist().hpMult),
+      maxHp: Math.round(this.stats.maxHp * this.getSpecialist().hpMult),
       flow: 0,
       flowDecayDelay: 0,
+      styleMoves: {},
+      meleeWeapon: null,
+      meleeCombo: 0,
+      meleeComboTimer: 0,
+      counterTimer: 0,
+      stamina: STAMINA_MAX,
+      maxStamina: STAMINA_MAX,
+      staminaRegenDelay: 0,
+      cancelVerb: null,
+      cancelTimer: 0,
+      grabbedBy: null,
+      grabTimer: 0,
+      grabTickTimer: 0,
+      grabTickCount: 0,
+      bleedTimer: 0,
+      infection: 0,
+      panic: 0,
+      knockdownTimer: 0,
+      hitFromAngle: 0,
+      hitDirectionTimer: 0,
+      wounds: { arm: 0, leg: 0, head: 0 },
+      biteCount: 0,
+      weaponCondition: 100,
+      jammed: false,
+      jamTimer: 0,
       xp: 0,
       xpToNext: 28,
       level: 1,
@@ -207,10 +451,11 @@ export class GunFuSimulation {
       ammo: startWeapon.magSize,
       maxAmmo: startWeapon.magSize,
       reserves: {
-        pistol_9mm: Infinity,
+        pistol_9mm: 60,
         breacher_12g: 15,
         pdw_9: 72,
         rifle_308: 32,
+        revolver_357: 18,
       },
       reloadTimer: 0,
       reloadDuration: startWeapon.reloadTime,
@@ -232,7 +477,8 @@ export class GunFuSimulation {
       hitFlash: 0,
       autoAim: false,
       autoTargetId: null,
-      bottles: 3,
+      bottles: 3 + this.getSpecialist().bottles,
+      barricades: 1 + (this.metaUpgrades.barricade || 0),
       bottleCooldown: 0,
       stunTimer: 0,
     };
@@ -244,6 +490,8 @@ export class GunFuSimulation {
     this.enemies = [];
     this.projectiles = [];
     this.pickups = [];
+    this.corpses = [];
+    this.spawnMeleePickups();
     this.fuelDrums = layout.drums.map((d) => ({
       ...d,
       hp: 40,
@@ -252,11 +500,11 @@ export class GunFuSimulation {
       alive: true,
     }));
 
-    this.spawnTimer = 0.6;
+    this.spawnTimer = 1.6;
     this.drumRespawnTimer = 0;
 
     this.guide = {
-      visible: true,
+      visible: false,
       completedAt: null,
       steps: {
         moved: false,
@@ -279,8 +527,8 @@ export class GunFuSimulation {
     if (mode === 'survival' || mode === 'campaign') this.mode = mode;
     this.reset();
     this.state = 'PLAYING';
-    for (let i = 0; i < 5; i += 1) {
-      this.spawnEnemy(i === 4 ? 'sprinter' : 'walker');
+    for (let i = 0; i < 2; i += 1) {
+      this.spawnEnemy(i === 1 ? 'sprinter' : 'walker');
     }
     if (this.mode === 'survival') {
       this.emit('actBanner', {
@@ -299,6 +547,70 @@ export class GunFuSimulation {
 
   getWeapon() {
     return getWeaponById(this.player.weaponId);
+  }
+
+  getSpecialist() {
+    return getSpecialistById(this.specialistId);
+  }
+
+  setSpecialist(id) {
+    this.specialistId = getSpecialistById(id).id;
+    return this.specialistId;
+  }
+
+  /** GTA-style swap: cycle to the next specialist mid-run with a cooldown. */
+  switchSpecialist(nextId = null, force = false) {
+    if (this.state !== 'PLAYING') return false;
+    if (this.switchCooldown > 0 && !force) return false;
+    const prev = this.getSpecialist();
+    let spec = nextId ? getSpecialistById(nextId) : null;
+    if (!spec) {
+      const idx = SPECIALISTS.findIndex((s) => s.id === prev.id);
+      for (let step = 1; step <= SPECIALISTS.length; step += 1) {
+        const cand = SPECIALISTS[(idx + step) % SPECIALISTS.length];
+        if (this.specialistPools[cand.id] !== 0) {
+          spec = cand;
+          break;
+        }
+      }
+    }
+    if (!spec || spec.id === prev.id) return false;
+    if (this.specialistPools[spec.id] === 0) return false;
+
+    const p = this.player;
+    // Each specialist keeps their own HP pool.
+    if (this.specialistPools[prev.id] !== 0) this.specialistPools[prev.id] = p.hp;
+    p.maxHp = Math.max(20, Math.round((p.maxHp / prev.hpMult) * spec.hpMult));
+    const stashed = this.specialistPools[spec.id];
+    p.hp = stashed == null ? p.maxHp : Math.min(p.maxHp, Math.max(1, stashed));
+    p.bottles = Math.max(0, Math.min(5, (p.bottles || 0) - prev.bottles + spec.bottles));
+    p.invulnTimer = Math.max(p.invulnTimer, 0.6);
+
+    this.specialistId = spec.id;
+    this.switchCooldown = 12;
+    this.emit('specialistSwitch', { specialistId: spec.id, x: p.x, z: p.z });
+    this.emit('callout', { x: p.x, z: p.z, text: `SWITCH: ${spec.short}`, color: '#38bdf8' });
+    this.emit('feel', { tier: 'medium' });
+    return true;
+  }
+
+  /** One body down: tag in a partner with HP left, or end the run. */
+  handlePlayerDown() {
+    const current = this.getSpecialist().id;
+    this.specialistPools[current] = 0;
+    const next = SPECIALISTS.find((s) => s.id !== current && this.specialistPools[s.id] !== 0);
+    if (next) {
+      this.player.hp = 1;
+      this.switchSpecialist(next.id, true);
+      this.emit('actBanner', {
+        act: this.act,
+        title: `${this.getSpecialist().short} TAGGED IN`,
+        sub: 'PARTNER DOWN',
+      });
+      return true;
+    }
+    this.endRun();
+    return false;
   }
 
   getPrimaryObjectiveTarget() {
@@ -325,9 +637,26 @@ export class GunFuSimulation {
     return true;
   }
 
+  findDownedTarget(range = 2.2) {
+    const p = this.player;
+    let best = null;
+    let bestDist = range;
+    for (const e of this.enemies) {
+      if ((e.downedTimer || 0) <= 0) continue;
+      const dist = Math.hypot(e.x - p.x, e.z - p.z) - e.radius;
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = e;
+      }
+    }
+    return best;
+  }
+
   getCqcPromptTarget() {
     if (this.state !== 'PLAYING' || this.player.shieldEnemyId !== null) return null;
     const p = this.player;
+    const downed = this.findDownedTarget();
+    if (downed) return { kind: 'stomp', label: '[RMB/Q] STOMP', enemy: downed };
     let best = null;
     let bestDist = 2.6;
     for (const e of this.enemies) {
@@ -356,15 +685,120 @@ export class GunFuSimulation {
     );
   }
 
+  getRank() {
+    return rankForFlow(this.player.flow);
+  }
+
+  /** How many zombies are pressed against the player right now. */
+  countNearbyEnemies(radius = 2.4) {
+    const p = this.player;
+    let count = 0;
+    for (const e of this.enemies) {
+      if (Math.hypot(e.x - p.x, e.z - p.z) <= radius) count += 1;
+    }
+    return count;
+  }
+
+  /** Standing on a corpse pile slows you down. */
+  isOnCorpse() {
+    const p = this.player;
+    for (const c of this.corpses) {
+      if (Math.hypot(c.x - p.x, c.z - p.z) < c.radius + p.radius) return true;
+    }
+    return false;
+  }
+
   getFlowTier() {
-    if (this.player.flow >= 80) return 'OVERDRIVE';
-    if (this.player.flow >= 40) return 'HOT';
+    const rank = this.getRank();
+    if (rank.min >= 80) return 'OVERDRIVE';
+    if (rank.min >= 40) return 'HOT';
     return 'COLD';
   }
 
   addFlow(amount) {
     this.player.flow = Math.min(100, this.player.flow + amount);
-    this.player.flowDecayDelay = 2.6;
+    this.player.flowDecayDelay = STYLE_DECAY_DELAY;
+  }
+
+  /**
+   * Award FLOW for a physical verb. Repeats of the same moveId inside the
+   * variety window decay; a move fresh to the window earns a small bonus.
+   * Returns the actual FLOW awarded.
+   */
+  awardStyle(moveId, base) {
+    const p = this.player;
+    if (!p.styleMoves) p.styleMoves = {};
+    const now = this.elapsed;
+    let entry = p.styleMoves[moveId];
+    if (!entry || now - entry.lastUsedAtSec > VARIETY_WINDOW_SEC) {
+      entry = { lastUsedAtSec: now, repeatCount: 0 };
+      p.styleMoves[moveId] = entry;
+    }
+    const fresh = entry.repeatCount === 0;
+    const scale = repeatScaleFor(entry.repeatCount);
+    entry.repeatCount += 1;
+    entry.lastUsedAtSec = now;
+
+    const before = this.getRank().id;
+    const award = base * scale + (fresh ? FRESH_MOVE_BONUS : 0);
+    p.flow = Math.min(100, p.flow + award);
+    p.flowDecayDelay = STYLE_DECAY_DELAY;
+    const after = this.getRank().id;
+    if (after !== before) {
+      this.emit('rankChange', { rank: after, previous: before, dropped: false });
+      this.triggerCircuit('ON_RANK_UP', { rank: after });
+    }
+    return award;
+  }
+
+  /** Taking a hit costs FLOW and wipes the variety window. */
+  dropStyleOnDamage() {
+    const p = this.player;
+    const before = this.getRank().id;
+    p.flow = Math.max(0, p.flow - DAMAGE_FLOW_PENALTY);
+    p.styleMoves = {};
+    p.flowDecayDelay = STYLE_DECAY_DELAY;
+    const after = this.getRank().id;
+    if (after !== before) {
+      this.emit('rankChange', { rank: after, previous: before, dropped: true });
+      this.triggerCircuit('ON_RANK_DOWN', { rank: after });
+    }
+  }
+
+  onEnemyKilled() {
+    this.styleScore += 10;
+  }
+
+  /** Spend composure for a burst of enemy time dilation. */
+  triggerFocus() {
+    const p = this.player;
+    if (this.focusTimer > 0) return false;
+    if (this.getRank().min < 40 || p.flow < 50) return false;
+    p.flow -= 50;
+    p.flowDecayDelay = STYLE_DECAY_DELAY;
+    this.focusTimer = 2.0;
+    this.emit('focusStart', { x: p.x, z: p.z });
+    this.emit('callout', { x: p.x, z: p.z, text: 'FOCUS BURST!', color: '#a78bfa' });
+    return true;
+  }
+
+  /** Perfect dodge: a slide started as a telegraph is about to land slows enemies. */
+  tryWitchTime() {
+    if (this.witchTimeCooldown > 0 || this.witchTimeTimer > 0) return false;
+    const p = this.player;
+    const threat = this.enemies.find(
+      (e) =>
+        e.telegraphTimer > 0 &&
+        e.telegraphTimer <= PERFECT_DODGE_WINDOW &&
+        Math.hypot(e.x - p.x, e.z - p.z) <= WITCH_TIME_RANGE
+    );
+    if (!threat) return false;
+    this.witchTimeTimer = WITCH_TIME_DURATION;
+    this.witchTimeCooldown = WITCH_TIME_COOLDOWN;
+    this.awardStyle('witch_time', 15);
+    this.emit('witchTime', { x: p.x, z: p.z, enemyId: threat.id });
+    this.emit('callout', { x: p.x, z: p.z, text: 'WITCH TIME!', color: '#a78bfa' });
+    return true;
   }
 
   selectWeapon(weaponId) {
@@ -429,6 +863,57 @@ export class GunFuSimulation {
       sub: 'EXTRACTION DECLINED — SURVIVE',
     });
     return true;
+  }
+
+  /** Bank-or-push: pause at an extraction point and offer the choice. */
+  offerExtraction(nextAct) {
+    if (this.state !== 'PLAYING') return false;
+    const pushMult = nextAct === 3 ? 1.5 : 1.0;
+    this.pendingExtraction = { nextAct, pushMult };
+    this.state = 'EXTRACTION';
+    this.emit('extractionOffer', {
+      nextAct,
+      pushMult,
+      score: this.getRunScore(),
+      act: this.act,
+    });
+    return true;
+  }
+
+  bankExtraction() {
+    if (this.state !== 'EXTRACTION' || !this.pendingExtraction) return false;
+    this.pushMult = Math.max(this.pushMult, this.pendingExtraction.pushMult);
+    this.pendingExtraction = null;
+    this.state = 'VICTORY';
+    this.emit('victory', {
+      elapsed: this.elapsed,
+      wave: this.wave,
+      kills: this.kills,
+      wallSlams: this.wallSlams,
+    });
+    return true;
+  }
+
+  pushExtraction() {
+    if (this.state !== 'EXTRACTION' || !this.pendingExtraction) return false;
+    const { nextAct, pushMult } = this.pendingExtraction;
+    this.pushMult = Math.max(this.pushMult, pushMult);
+    this.pendingExtraction = null;
+    this.state = 'PLAYING';
+    if (nextAct === 3) this.startRooftopAct();
+    return true;
+  }
+
+  /** Freshness of each move for the HUD verb wheel. */
+  getStyleVerbStates(moveIds) {
+    const now = this.elapsed;
+    return moveIds.map((moveId) => {
+      const entry = this.player.styleMoves ? this.player.styleMoves[moveId] : null;
+      if (!entry || now - entry.lastUsedAtSec > VARIETY_WINDOW_SEC) {
+        return { moveId, state: 'fresh' };
+      }
+      return { moveId, state: entry.repeatCount >= 2 ? 'spent' : 'used' };
+    });
   }
 
   emit(type, payload = {}) {
@@ -550,7 +1035,7 @@ export class GunFuSimulation {
 
     this.actSystem.updateScheduledEvents();
 
-    const newWave = 1 + Math.floor(this.elapsed / 25);
+    const newWave = 1 + Math.floor(this.elapsed / 50);
     if (newWave > this.wave) {
       this.wave = newWave;
       this.emit('callout', {
@@ -559,6 +1044,14 @@ export class GunFuSimulation {
         text: `WAVE ${this.wave}`,
         color: '#38bdf8',
       });
+      if ((this.mode === 'survival' || this.endless) && this.wave % 5 === 0) {
+        this.spawnEnemy('boss');
+        this.emit('actBanner', {
+          act: this.act,
+          title: `WAVE ${this.wave} // APEX`,
+          sub: 'ELITE INFECTED INBOUND',
+        });
+      }
     }
 
     const p = this.player;
@@ -571,10 +1064,54 @@ export class GunFuSimulation {
     p.recoilKick = Math.max(0, p.recoilKick - stepDt * 6);
     p.bottleCooldown = Math.max(0, p.bottleCooldown - stepDt);
     p.stunTimer = Math.max(0, (p.stunTimer || 0) - stepDt);
+    this.witchTimeTimer = Math.max(0, this.witchTimeTimer - stepDt);
+    this.witchTimeCooldown = Math.max(0, this.witchTimeCooldown - stepDt);
+    this.focusTimer = Math.max(0, this.focusTimer - stepDt);
+    this.roomCooldown = Math.max(0, this.roomCooldown - stepDt);
+    this.switchCooldown = Math.max(0, this.switchCooldown - stepDt);
+    p.counterTimer = Math.max(0, (p.counterTimer || 0) - stepDt);
+    p.hitDirectionTimer = Math.max(0, (p.hitDirectionTimer || 0) - stepDt);
+    p.panic = Math.max(0, (p.panic || 0) - PANIC_DECAY_PER_SEC * stepDt);
+    p.knockdownTimer = Math.max(0, (p.knockdownTimer || 0) - stepDt);
+    if (p.jammed) {
+      p.jamTimer -= stepDt;
+      if (p.jamTimer <= 0) p.jamTimer = JAM_QTE_DURATION;
+    }
+
+    p.cancelTimer = Math.max(0, (p.cancelTimer || 0) - stepDt);
+    p.meleeComboTimer = Math.max(0, (p.meleeComboTimer || 0) - stepDt);
+    if (p.meleeComboTimer <= 0) p.meleeCombo = 0;
+    p.staminaRegenDelay = Math.max(0, p.staminaRegenDelay - stepDt);
+    if (p.staminaRegenDelay <= 0) {
+      const rankRegen = this.getRank().min >= 80 ? 1.3 : this.getRank().min >= 40 ? 1.15 : 1;
+      p.stamina = Math.min(p.maxStamina, p.stamina + STAMINA_REGEN_PER_SEC * rankRegen * stepDt);
+    }
+    if (p.grabbedBy) {
+      p.grabTimer = Math.max(0, p.grabTimer - stepDt);
+      p.grabTickTimer -= stepDt;
+      if (p.grabTickTimer <= 1e-9) {
+        p.grabTickTimer = 0.4;
+        p.grabTickCount = (p.grabTickCount || 0) + 1;
+        if (p.grabTickCount % 2 === 0) this.applyBite();
+        p.hitFlash = 0.2;
+        this.emit('playerHit', { damage: 4 });
+        this.emit('feel', { tier: 'small' });
+        if (this.sufferHpLoss(4)) return;
+      }
+      if (p.grabTimer <= 0) this.breakGrab(false);
+    }
+
+    if (p.bleedTimer > 0) {
+      p.bleedTimer = Math.max(0, p.bleedTimer - stepDt);
+      if (this.sufferHpLoss(1.5 * stepDt)) return;
+    }
+    if ((p.infection || 0) >= 100) {
+      if (this.sufferHpLoss(1.5 * stepDt)) return;
+    }
 
     p.flowDecayDelay = Math.max(0, p.flowDecayDelay - stepDt);
     if (p.flowDecayDelay <= 0 && p.flow > 0) {
-      p.flow = Math.max(0, p.flow - 11 * stepDt);
+      p.flow = Math.max(0, p.flow - STYLE_DECAY_PER_SEC * stepDt);
     }
 
     if (this.inputBuffer.slide > 0) {
@@ -609,10 +1146,19 @@ export class GunFuSimulation {
     }
 
     this.updateAim();
+    this.updateAutoSlide();
     this.updatePlayerMovement(stepDt);
     this.updateHumanShield(stepDt);
+    this.updateRoomLoop();
 
-    if ((this.firingHeld || p.autoAim) && p.stunTimer <= 0) {
+    const autoShootReady = this.autoShoot && p.autoTargetId !== null;
+    const autoTarget = autoShootReady ? this.enemies.find((e) => e.id === p.autoTargetId) : null;
+    if (autoShootReady && p.meleeWeapon) {
+      if (p.stunTimer <= 0 && autoTarget) {
+        const dist = Math.hypot(autoTarget.x - p.x, autoTarget.z - p.z);
+        if (dist <= 3.2) this.firePrimary();
+      }
+    } else if ((this.firingHeld || p.autoAim || autoShootReady) && p.stunTimer <= 0 && !p.jammed) {
       if (p.reloadTimer <= 0) {
         const interval = this.getEffectiveFireInterval();
         if (p.nextShotTime < this.elapsed - interval) {
@@ -629,11 +1175,16 @@ export class GunFuSimulation {
       }
     }
 
+    let enemyScale = 1;
+    if (this.witchTimeTimer > 0) enemyScale *= WITCH_TIME_TIMESCALE;
+    if (this.focusTimer > 0) enemyScale *= 0.4;
+    const enemyDt = stepDt * enemyScale;
     this.updateSpawning(stepDt);
-    this.updateEnemies(stepDt);
-    this.updateProjectiles(stepDt);
+    this.updateEnemies(enemyDt);
+    this.updateProjectiles(enemyDt);
     this.updatePickups(stepDt);
     this.updateFireZones(stepDt);
+    this.updateBarricades(stepDt);
     this.updateActProgression(stepDt);
 
     // Respawn fuel drums periodically
@@ -664,6 +1215,96 @@ export class GunFuSimulation {
     }
   }
 
+  /**
+   * Loop the street through a 3x2 ring of 6 sectors: crossing an edge swaps
+   * the scene while the horde, loot and hazards slide with the player, so the
+   * world reads as endless without unbounded coordinates.
+   */
+  updateRoomLoop() {
+    if (this.act === 3 || this.roomCooldown > 0 || !this.streetRooms || this.streetRooms.length < 2) {
+      return false;
+    }
+    const edge = this.arenaHalf - 1.2;
+    const p = this.player;
+    let shiftX = 0;
+    let shiftZ = 0;
+    let col = this.roomIndex % 3;
+    let row = Math.floor(this.roomIndex / 3);
+
+    if (p.x >= edge) {
+      shiftX = -2 * this.arenaHalf;
+      col = (col + 1) % 3;
+    } else if (p.x <= -edge) {
+      shiftX = 2 * this.arenaHalf;
+      col = (col + 2) % 3;
+    }
+    if (p.z >= edge) {
+      shiftZ = -2 * this.arenaHalf;
+      row = (row + 1) % 2;
+    } else if (p.z <= -edge) {
+      shiftZ = 2 * this.arenaHalf;
+      row = (row + 1) % 2;
+    }
+    if (shiftX === 0 && shiftZ === 0) return false;
+
+    this.shiftWorld(shiftX, shiftZ);
+    // Step the player inward so the wrap cannot retrigger immediately.
+    if (shiftX < 0) p.x = -this.arenaHalf + 3;
+    else if (shiftX > 0) p.x = this.arenaHalf - 3;
+    if (shiftZ < 0) p.z = -this.arenaHalf + 3;
+    else if (shiftZ > 0) p.z = this.arenaHalf - 3;
+
+    this.roomIndex = row * 3 + col;
+    this.applyRoom(this.roomIndex);
+    this.roomCooldown = 0.75;
+    this.emit('roomChanged', {
+      roomIndex: this.roomIndex,
+      name: SECTOR_NAMES[this.roomIndex],
+      col,
+      row,
+    });
+    this.emit('actBanner', {
+      act: this.act,
+      title: `SECTOR ${this.roomIndex + 1} // ${SECTOR_NAMES[this.roomIndex]}`,
+      sub: this.isHotZone() ? 'HOT ZONE — HEAVY HORDE' : 'THE BLOCK LOOPS — KEEP MOVING',
+    });
+    return true;
+  }
+
+  /** Slide every world entity with the player so relative geometry is preserved. */
+  shiftWorld(dx, dz) {
+    const shift = (o) => {
+      o.x += dx;
+      o.z += dz;
+    };
+    shift(this.player);
+    this.enemies.forEach(shift);
+    for (const proj of this.projectiles) {
+      shift(proj);
+      if (proj.originX !== undefined) {
+        proj.originX += dx;
+        proj.originZ += dz;
+      }
+    }
+    this.pickups.forEach(shift);
+    this.corpses.forEach(shift);
+    this.fuses.forEach(shift);
+    this.fuelDrums.forEach(shift);
+    this.fireZones.forEach(shift);
+    if (this.liftPos) shift(this.liftPos);
+    this.carAlarms = [];
+  }
+
+  isHotZone(roomIndex = this.roomIndex) {
+    return roomIndex === 2 || roomIndex === 5;
+  }
+
+  applyRoom(roomIndex) {
+    const room = this.streetRooms[roomIndex % this.streetRooms.length];
+    this.obstacles = room.obstacles;
+    this.oilSlicks = room.oilSlicks;
+  }
+
   updateActProgression(dt) {
     return this.actSystem.update(dt);
   }
@@ -679,6 +1320,13 @@ export class GunFuSimulation {
     for (const e of this.enemies) {
       const dist = Math.hypot(e.x - p.x, e.z - p.z);
       if (dist > maxRange) continue;
+      // Do not auto-lock a target that cover blocks from the player's shots.
+      const blocked = this.obstacles.some(
+        (o) =>
+          o.kind !== 'barricade' &&
+          segmentBlockedByObstacle(p.x, p.z, e.x, e.z, o)
+      );
+      if (blocked) continue;
       let score = 100 / (dist + 1.5);
       if (e.telegraphTimer > 0) score += 12;
       if (e.staggerTimer > 0) score += 4;
@@ -692,17 +1340,79 @@ export class GunFuSimulation {
 
   updateAim() {
     const p = this.player;
-    if (p.autoAim) {
+    if (p.autoAim || this.autoShoot) {
       const target = this.findAutoAimTarget(16);
       p.autoTargetId = target ? target.id : null;
       if (target) {
         p.aimAngle = Math.atan2(target.z - p.z, target.x - p.x);
         return;
       }
+      // Mobile auto-fire only shoots at real targets; keep last aim when idle.
+      if (this.autoShoot) return;
     } else {
       p.autoTargetId = null;
     }
     p.aimAngle = Math.atan2(this.cursor.z - p.z, this.cursor.x - p.x);
+  }
+
+  /**
+   * Mobile assist: slide sideways just before a lunger/boss lunge or slam lands.
+   * Picks the side with more room so the dodge does not slide into a wall.
+   */
+  updateAutoSlide() {
+    if (!this.autoSlide || this.state !== 'PLAYING') return false;
+    const p = this.player;
+    if (
+      p.slideTimer > 0 ||
+      p.slideCooldown > 0 ||
+      p.stunTimer > 0 ||
+      p.knockdownTimer > 0 ||
+      p.grabbedBy
+    ) {
+      return false;
+    }
+    if (p.stamina < STAMINA_COSTS.slide) return false;
+
+    let threat = null;
+    let threatDist = Infinity;
+    for (const e of this.enemies) {
+      if (e.staggerTimer > 0) continue;
+      const dist = Math.hypot(e.x - p.x, e.z - p.z);
+      const lungeSoon = e.telegraphTimer > 0 && e.telegraphTimer <= 0.4 && dist <= 10;
+      const slamSoon =
+        e.type === 'boss' && e.slamTelegraph > 0 && e.slamTelegraph <= 0.45 && dist <= 6.5;
+      if ((lungeSoon || slamSoon) && dist < threatDist) {
+        threat = e;
+        threatDist = dist;
+      }
+    }
+    if (!threat) return false;
+
+    const dx = threat.x - p.x;
+    const dz = threat.z - p.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const perpX = -dz / len;
+    const perpZ = dx / len;
+    const sideScore = (sx, sz) => {
+      const tx = p.x + sx * 3.0;
+      const tz = p.z + sz * 3.0;
+      let score = Math.min(this.arenaHalf - Math.abs(tx), this.arenaHalf - Math.abs(tz));
+      const blocked = this.obstacles.some(
+        (o) =>
+          Math.abs(tx - o.x) <= o.w * 0.5 + p.radius + 0.3 &&
+          Math.abs(tz - o.z) <= o.d * 0.5 + p.radius + 0.3
+      );
+      if (blocked) score -= 20;
+      return score;
+    };
+    const leftScore = sideScore(perpX, perpZ);
+    const rightScore = sideScore(-perpX, -perpZ);
+    const dir = leftScore >= rightScore ? { x: perpX, z: perpZ } : { x: -perpX, z: -perpZ };
+    const slid = this.triggerSlide(dir);
+    if (slid) {
+      this.emit('callout', { x: p.x, z: p.z, text: 'AUTO-SLIDE', color: '#38bdf8' });
+    }
+    return slid;
   }
 
   updatePlayerMovement(dt) {
@@ -718,10 +1428,16 @@ export class GunFuSimulation {
       return;
     }
 
+    if (p.knockdownTimer > 0) {
+      p.vx = 0;
+      p.vz = 0;
+      return;
+    }
+
     if (p.slideTimer > 0) {
       p.slideTimer = Math.max(0, p.slideTimer - dt);
-      p.vx = p.slideDirX * 19.5;
-      p.vz = p.slideDirZ * 19.5;
+      p.vx = p.slideDirX * SLIDE_SPEED;
+      p.vz = p.slideDirZ * SLIDE_SPEED;
       p.x += p.vx * dt;
       p.z += p.vz * dt;
 
@@ -731,16 +1447,20 @@ export class GunFuSimulation {
         const dz = e.z - p.z;
         const r = p.radius + e.radius + 0.35;
         if (dx * dx + dz * dz <= r * r && e.staggerTimer <= 0) {
-          e.staggerTimer = 0.75;
+          e.staggerTimer = 0.45;
           applyImpulse(e, p.slideDirX, p.slideDirZ, 420 * this.stats.impulseMult);
         }
       }
     } else {
       const move = computeIsoMoveVector(this.keys);
-      const tier = this.getFlowTier();
-      const flowSpeedMult = tier === 'OVERDRIVE' ? 1.22 : tier === 'HOT' ? 1.12 : 1.0;
-      p.vx = move.x * this.stats.speed * flowSpeedMult;
-      p.vz = move.z * this.stats.speed * flowSpeedMult;
+      const flowSpeedMult = this.getRank().speedMult;
+      const grabSlow = p.grabbedBy ? 0.25 : 1;
+      const surroundSlow = this.countNearbyEnemies() >= 3 ? 0.85 : 1;
+      const corpseSlow = this.isOnCorpse() ? 0.82 : 1;
+      const woundSlow = 1 - 0.1 * ((p.wounds && p.wounds.leg) || 0);
+      const specSpeed = this.getSpecialist().speedMult;
+      p.vx = move.x * this.stats.speed * flowSpeedMult * grabSlow * surroundSlow * corpseSlow * woundSlow * specSpeed;
+      p.vz = move.z * this.stats.speed * flowSpeedMult * grabSlow * surroundSlow * corpseSlow * woundSlow * specSpeed;
       p.x += p.vx * dt;
       p.z += p.vz * dt;
     }
@@ -779,6 +1499,9 @@ export class GunFuSimulation {
   firePrimary() {
     if (this.state !== 'PLAYING') return false;
     const p = this.player;
+    if (p.knockdownTimer > 0) return false;
+    if (p.meleeWeapon) return this.swingMelee();
+    if (p.jammed) return false;
     if (p.reloadTimer > 0) return false;
 
     if (p.ammo <= 0) {
@@ -788,6 +1511,60 @@ export class GunFuSimulation {
     if (this.elapsed < p.nextShotTime) return false;
     this.fireSingleShot();
     p.nextShotTime = this.elapsed + this.getEffectiveFireInterval();
+    return true;
+  }
+
+  /** LMB with an improvised weapon: light -> heavy -> finisher arc swings. */
+  swingMelee() {
+    const p = this.player;
+    if (this.elapsed < p.nextShotTime) return false;
+    const prop = getMeleePropById(p.meleeWeapon.propId);
+    const stageIdx = p.meleeCombo || 0;
+    const stage = MELEE_COMBO_STAGES[stageIdx];
+    if (!this.spendStamina(stage.stamina)) return false;
+    p.nextShotTime = this.elapsed + stage.duration;
+
+    const aimX = Math.cos(p.aimAngle);
+    const aimZ = Math.sin(p.aimAngle);
+    let hitCount = 0;
+    for (const e of this.enemies) {
+      if (e.grabbed) continue;
+      const dx = e.x - p.x;
+      const dz = e.z - p.z;
+      const dist = Math.hypot(dx, dz) || 0.001;
+      if (dist > prop.reach + e.radius) continue;
+      const dot = (dx / dist) * aimX + (dz / dist) * aimZ;
+      if (dot < Math.cos(prop.arc) && dist > 1.0) continue;
+
+      hitCount += 1;
+      e.staggerTimer = Math.max(e.staggerTimer, stage.stagger);
+      e.dominoDepth = 0;
+      e.dominoCooldownIds = new Set();
+      applyImpulse(e, dx / dist, dz / dist, prop.impulse * stage.impulse * this.stats.impulseMult);
+      this.damageEnemy(e, Math.round(prop.damage * stage.damage), true);
+      if (stageIdx === 2) e.downedTimer = Math.max(e.downedTimer || 0, 1.4);
+    }
+
+    p.meleeCombo = (stageIdx + 1) % MELEE_COMBO_STAGES.length;
+    p.meleeComboTimer = 1.2;
+
+    this.awardStyle(`${prop.moveId}${stage.label}`, 8 + stageIdx * 4);
+    this.emit('meleeSwing', {
+      x: p.x,
+      z: p.z,
+      angle: p.aimAngle,
+      hitCount,
+      propId: prop.id,
+      combo: stageIdx,
+    });
+    this.emit('feel', { tier: hitCount > 0 ? (stageIdx === 2 ? 'large' : 'medium') : 'small' });
+
+    p.meleeWeapon.durability -= 1;
+    if (p.meleeWeapon.durability <= 0) {
+      p.meleeWeapon = null;
+      p.meleeCombo = 0;
+      this.emit('callout', { x: p.x, z: p.z, text: `${prop.name} BROKE`, color: '#94a3b8' });
+    }
     return true;
   }
 
@@ -803,7 +1580,7 @@ export class GunFuSimulation {
     );
     const pen =
       this.stats.penetration + (weapon.penetrationBonus || 0) + (overPressured ? 1 : 0);
-    const spread = Math.min(weapon.spreadMax, weapon.spreadBase + p.spreadBloom);
+    const spread = Math.min(weapon.spreadMax, weapon.spreadBase + p.spreadBloom + this.getPanicSpread());
 
     for (let k = 0; k < weapon.pellets; k += 1) {
       const pelletOffset =
@@ -839,28 +1616,43 @@ export class GunFuSimulation {
     p.recoilKick = 1.0;
 
     this.emit('shot', { x: p.x, z: p.z, angle: p.aimAngle, weaponId: weapon.id });
-    let brokeLure = false;
-    for (const e of this.enemies) {
-      if ((e.distractedUntil || 0) > 0) {
-        e.distractedUntil = 0;
-        e.distracted = false;
-        brokeLure = true;
-      }
-    }
-    if (brokeLure) {
-      this.emit('callout', { x: p.x, z: p.z, text: 'LURE BROKEN — GUNFIRE', color: '#94a3b8' });
-    }
     this.emit('feel', { tier: weapon.pellets > 1 ? 'medium' : 'small' });
 
     if (p.ammo === 0) {
       p.overPressuredMag = false;
-      this.emit('callout', { x: p.x, z: p.z, text: 'MAG EMPTY [R / LMB THROW]', color: '#fbbf24' });
+      this.emit('callout', {
+        x: p.x,
+        z: p.z,
+        text: this.autoShoot ? 'MAG EMPTY' : 'MAG EMPTY [R / LMB THROW]',
+        color: '#fbbf24',
+      });
+    }
+
+    p.weaponCondition = Math.max(0, p.weaponCondition - 0.35);
+    if (p.weaponCondition < 60) {
+      const jamChance = ((100 - p.weaponCondition) / 100) * 0.05;
+      if (this.rng() < jamChance) {
+        p.jammed = true;
+        p.jamTimer = JAM_QTE_DURATION;
+        this.emit('weaponJam', {});
+        this.emit(
+          'callout',
+          {
+            x: p.x,
+            z: p.z,
+            text: this.autoShoot ? 'GUN JAMMED — TAP RELOAD' : 'GUN JAMMED! [R]',
+            color: '#f87171',
+          },
+        );
+      }
     }
   }
 
   reloadOrThrowMag() {
     if (this.state !== 'PLAYING') return false;
     const p = this.player;
+    if (p.knockdownTimer > 0) return false;
+    if (p.jammed) return this.attemptJamClear();
 
     // Active Reload check while reloading
     if (p.reloadTimer > 0) {
@@ -871,7 +1663,7 @@ export class GunFuSimulation {
         this.refillMagazineFromReserve();
         p.overPressuredMag = true;
         p.activeReloadAttempted = false;
-        this.addFlow(25);
+        this.awardStyle('active_reload', 25);
         this.emit('reloadDone');
         this.emit('callout', { x: p.x, z: p.z, text: 'ACTIVE RELOAD! +FMJ', color: '#4ade80' });
         return 'active_reload';
@@ -883,8 +1675,14 @@ export class GunFuSimulation {
 
     const wasEmpty = p.ammo === 0;
     const weapon = this.getWeapon();
-    const flowReloadMult = this.getFlowTier() === 'COLD' ? 1.0 : 1.15;
-    p.reloadDuration = Math.max(0.55, weapon.reloadTime / (this.stats.reloadSpeedMult * flowReloadMult));
+    const flowReloadMult = this.getRank().reloadMult;
+    const armWoundMult = 1 + 0.2 * ((p.wounds && p.wounds.arm) || 0);
+    p.reloadDuration = Math.max(
+      0.55,
+      (weapon.reloadTime / (this.stats.reloadSpeedMult * flowReloadMult)) *
+        armWoundMult *
+        this.getSpecialist().reloadMult
+    );
     p.reloadTimer = p.reloadDuration;
     p.activeReloadAttempted = false;
     p.overPressuredMag = false;
@@ -902,7 +1700,7 @@ export class GunFuSimulation {
         originZ: p.z,
         vx: dirX * 20,
         vz: dirZ * 20,
-        damage: 18,
+        damage: 10,
         penetration: 1,
         bouncesLeft: 0,
         radius: 0.28,
@@ -932,13 +1730,37 @@ export class GunFuSimulation {
     const p = this.player;
     if (p.bottleCooldown > 0) return false;
     if ((p.bottles || 0) <= 0) {
-      this.emit('callout', { x: p.x, z: p.z, text: 'NO BOTTLES', color: '#94a3b8' });
+      this.emit('callout', { x: p.x, z: p.z, text: 'NO MOLOTOVS', color: '#94a3b8' });
       return false;
     }
+    const target =
+      p.autoTargetId != null ? this.enemies.find((e) => e.id === p.autoTargetId) : null;
+    let tx;
+    let tz;
+    if (target) {
+      tx = target.x;
+      tz = target.z;
+    } else if (this.autoShoot) {
+      tx = p.x + Math.cos(p.aimAngle) * 9;
+      tz = p.z + Math.sin(p.aimAngle) * 9;
+    } else {
+      tx = this.cursor.x;
+      tz = this.cursor.z;
+    }
+    let dx = tx - p.x;
+    let dz = tz - p.z;
+    let dist = Math.hypot(dx, dz);
+    if (dist < 0.01) {
+      dx = Math.cos(p.aimAngle);
+      dz = Math.sin(p.aimAngle);
+      dist = 1;
+    }
+    const throwDist = Math.max(4.5, Math.min(18, dist));
+    const speed = 22;
+    const dirX = dx / dist;
+    const dirZ = dz / dist;
     p.bottles -= 1;
     p.bottleCooldown = 0.35;
-    const dirX = Math.cos(p.aimAngle);
-    const dirZ = Math.sin(p.aimAngle);
     this.projectiles.push({
       id: this.nextId++,
       kind: 'bottle',
@@ -946,72 +1768,148 @@ export class GunFuSimulation {
       z: p.z + dirZ * 0.7,
       originX: p.x,
       originZ: p.z,
-      vx: dirX * 20,
-      vz: dirZ * 20,
+      vx: dirX * speed,
+      vz: dirZ * speed,
       damage: 0,
       penetration: 0,
       bouncesLeft: 0,
       radius: 0.2,
-      life: 1.15,
+      life: throwDist / speed,
       hitIds: new Set(),
     });
-    this.addFlow(5);
+    this.awardStyle('bottle_throw', 5);
     this.emit('bottleThrow', { x: p.x, z: p.z });
     return true;
   }
 
   landBottle(x, z) {
-    // Bottles do not pull zombies to a point: every zombie in hearing range
-    // loses the player's trail for 4s and mills around where it heard the noise.
-    const id = this.nextId++;
-    let confused = 0;
-    for (const e of this.enemies) {
-      if (e.type === 'boss') continue;
-      const hearing = e.hearing ?? 14.5;
-      if (Math.hypot(e.x - x, e.z - z) <= hearing) {
-        e.distractedUntil = this.elapsed + 4;
-        e.confuseId = id;
-        e.confuseX = e.x;
-        e.confuseZ = e.z;
-        e.searchX = null;
-        e.searchTimer = 0;
-        confused += 1;
-      }
+    // Molotov: shatter into a burning pool at the landing point. Also lights
+    // any oil slick the bottle breaks on.
+    const existing = this.fireZones.find(
+      (f) => f.source === 'molotov' && Math.hypot(f.x - x, f.z - z) <= 1.5
+    );
+    if (existing) {
+      existing.timer = Math.max(existing.timer, MOLOTOV_DURATION);
+      existing.pulse = Math.min(existing.pulse, 0.35);
+    } else {
+      this.fireZones.push({
+        id: this.nextId++,
+        slickId: null,
+        source: 'molotov',
+        x,
+        z,
+        radius: MOLOTOV_RADIUS,
+        timer: MOLOTOV_DURATION,
+        pulse: 0.35,
+        tickInterval: 0.6,
+        damage: 9,
+        impulse: 45,
+        playerDamage: 8,
+      });
     }
+    igniteOilSlicks(this, x, z, 1.0);
     this.emit('bottleLand', { x, z });
-    this.emit('callout', {
-      x,
-      z,
-      text: confused > 0 ? 'CONFUSED!' : 'NOISE...',
-      color: confused > 0 ? '#7dd3fc' : '#94a3b8',
-    });
+    this.emit('callout', { x, z, text: 'MOLOTOV DOWN', color: '#fb923c' });
   }
 
-  triggerSlide() {
+  /**
+   * Drop a timed, chest-high barricade across the aim direction. Enemies are
+   * blocked and can be wall-slammed into it; player shots pass over the cover.
+   */
+  placeBarricade() {
+    if (this.state !== 'PLAYING' || this.act === 3) return false;
+    const p = this.player;
+    if ((p.barricades || 0) <= 0) return false;
+    const dirX = Math.cos(p.aimAngle);
+    const dirZ = Math.sin(p.aimAngle);
+    const x = p.x + dirX * 2.4;
+    const z = p.z + dirZ * 2.4;
+    const acrossX = Math.abs(dirX) >= Math.abs(dirZ);
+    const w = acrossX ? 0.9 : 3.4;
+    const d = acrossX ? 3.4 : 0.9;
+    const blocked =
+      Math.abs(x) > this.arenaHalf - 2 ||
+      Math.abs(z) > this.arenaHalf - 2 ||
+      this.obstacles.some(
+        (o) =>
+          Math.abs(x - o.x) <= o.w / 2 + w / 2 + 0.4 &&
+          Math.abs(z - o.z) <= o.d / 2 + d / 2 + 0.4
+      );
+    if (blocked) {
+      this.emit('callout', { x, z, text: 'NO ROOM TO BARRICADE', color: '#94a3b8' });
+      return false;
+    }
+    p.barricades -= 1;
+    this.obstacles.push({
+      id: `barricade_${this.nextId++}`,
+      kind: 'barricade',
+      x,
+      z,
+      w,
+      d,
+      h: 1.2,
+      timer: BARRICADE_DURATION,
+    });
+    this.emit('barricade', { x, z });
+    this.emit('callout', { x, z, text: 'BARRICADE UP', color: '#f59e0b' });
+    return true;
+  }
+
+  updateBarricades(dt) {
+    for (let i = this.obstacles.length - 1; i >= 0; i -= 1) {
+      const obs = this.obstacles[i];
+      if (obs.kind !== 'barricade') continue;
+      if (!Number.isFinite(obs.timer)) obs.timer = BARRICADE_DURATION;
+      obs.timer -= dt;
+      if (obs.timer > 0) continue;
+      this.obstacles.splice(i, 1);
+      this.emit('barricadeDown', { x: obs.x, z: obs.z });
+      this.emit('callout', { x: obs.x, z: obs.z, text: 'BARRICADE DOWN', color: '#94a3b8' });
+    }
+  }
+
+  triggerSlide(dir = null) {
     if (this.state !== 'PLAYING') return false;
     const p = this.player;
-    if (p.slideCooldown > 0 || p.slideTimer > 0) {
+    if (p.knockdownTimer > 0) {
+      this.tryGetUp();
+      return false;
+    }
+    const canCancel = p.cancelVerb === 'slide' && p.cancelTimer > 0;
+    if ((p.slideCooldown > 0 && !canCancel) || p.slideTimer > 0) {
       this.inputBuffer.slide = 0.13;
       return false;
     }
+    if (canCancel && p.slideCooldown > 0) this.consumeCancel('slide');
 
-    const move = computeIsoMoveVector(this.keys);
-    let dx = move.x;
-    let dz = move.z;
-    if (dx === 0 && dz === 0) {
-      dx = Math.cos(p.aimAngle);
-      dz = Math.sin(p.aimAngle);
+    let dx;
+    let dz;
+    if (dir && (dir.x || dir.z)) {
+      const len = Math.hypot(dir.x, dir.z) || 1;
+      dx = dir.x / len;
+      dz = dir.z / len;
+    } else {
+      const move = computeIsoMoveVector(this.keys);
+      dx = move.x;
+      dz = move.z;
+      if (dx === 0 && dz === 0) {
+        dx = Math.cos(p.aimAngle);
+        dz = Math.sin(p.aimAngle);
+      }
     }
 
     p.slideDirX = dx;
     p.slideDirZ = dz;
+    if (!this.spendStamina(STAMINA_COSTS.slide)) return false;
     p.slideTimer = 0.18;
     p.slideCooldown = this.stats.slideCooldown;
-    p.invulnTimer = Math.max(p.invulnTimer, 0.24);
+    p.invulnTimer = Math.max(p.invulnTimer, 0.12);
     this.guide.steps.slid = true;
+    this.tryWitchTime();
 
     this.triggerCircuit('ON_SLIDE');
     this.emit('slide', { x: p.x, z: p.z });
+    this.grantCancel('cqc', 0.4);
     return true;
   }
 
@@ -1019,10 +1917,224 @@ export class GunFuSimulation {
    * RMB / Q press: Point-Blank Finisher on low-HP staggered zombie,
    * Human Shield grab on healthy staggered zombie, or normal CQC Shove.
    */
+  spendStamina(amount) {
+    const p = this.player;
+    if (p.stamina < amount) return false;
+    p.stamina -= amount;
+    p.staminaRegenDelay = 0.6;
+    return true;
+  }
+
+  /** Open a short window where the next verb can cancel recovery/cooldown. */
+  grantCancel(verb, duration) {
+    this.player.cancelVerb = verb;
+    this.player.cancelTimer = duration;
+  }
+
+  consumeCancel(verb) {
+    const p = this.player;
+    if (p.cancelVerb !== verb || p.cancelTimer <= 0) return false;
+    p.cancelVerb = null;
+    p.cancelTimer = 0;
+    this.awardStyle('cancel_chain', 6);
+    this.emit('callout', { x: p.x, z: p.z, text: 'CANCEL!', color: '#38bdf8' });
+    return true;
+  }
+
+  /** Aim penalty from panic, softened by composure; head wounds add more. */
+  getPanicSpread() {
+    const p = this.player;
+    const panic = Math.max(0, Math.min(100, p.panic || 0)) / 100;
+    const composure = Math.max(0, Math.min(100, p.flow || 0)) / 100;
+    const headWound = ((p.wounds && p.wounds.head) || 0) * 0.02;
+    return panic * (1 - composure * 0.6) * PANIC_SPREAD_MAX + headWound;
+  }
+
+  knockDownPlayer() {
+    const p = this.player;
+    if ((p.knockdownTimer || 0) > 0) return false;
+    p.knockdownTimer = KNOCKDOWN_TIME;
+    p.invulnTimer = Math.max(p.invulnTimer, KNOCKDOWN_TIME * 0.5);
+    this.emit('knockdown', { x: p.x, z: p.z });
+    this.emit('callout', { x: p.x, z: p.z, text: 'KNOCKED DOWN! [SPACE]', color: '#f87171' });
+    return true;
+  }
+
+  /** Timed get-up QTE: press in the late window or slip and stay down longer. */
+  tryGetUp() {
+    const p = this.player;
+    if ((p.knockdownTimer || 0) <= 0) return false;
+    if (p.knockdownTimer > GET_UP_WINDOW_MAX || p.knockdownTimer < GET_UP_WINDOW_MIN) {
+      p.knockdownTimer = Math.min(KNOCKDOWN_TIME, p.knockdownTimer + 0.15);
+      this.emit('callout', { x: p.x, z: p.z, text: 'SLIPPED!', color: '#f87171' });
+      return false;
+    }
+    p.knockdownTimer = 0;
+    p.invulnTimer = Math.max(p.invulnTimer, 0.4);
+    this.awardStyle('get_up', 6);
+    this.emit('callout', { x: p.x, z: p.z, text: 'BACK UP!', color: '#4ade80' });
+    return true;
+  }
+
+  /** Jam-clearing QTE: press [R] while the reload cursor is in its green zone. */
+  attemptJamClear() {
+    const p = this.player;
+    if (!p.jammed) return false;
+    const progress = 1 - p.jamTimer / JAM_QTE_DURATION;
+    if (progress >= 0.42 && progress <= 0.68) {
+      p.jammed = false;
+      p.jamTimer = 0;
+      p.weaponCondition = Math.max(0, p.weaponCondition - 10);
+      this.emit('reloadDone');
+      this.emit('callout', { x: p.x, z: p.z, text: 'JAM CLEARED!', color: '#4ade80' });
+      return 'jam_cleared';
+    }
+    p.jamTimer = Math.min(JAM_QTE_DURATION, p.jamTimer + 0.15);
+    this.emit('callout', { x: p.x, z: p.z, text: 'JAM STUCK', color: '#f87171' });
+    return 'jam_failed';
+  }
+
+  startZombieGrab(enemy, duration = 1.1) {
+    const p = this.player;
+    if (p.grabbedBy) return false;
+    p.grabbedBy = enemy.id;
+    p.grabTimer = duration;
+    p.grabTickTimer = 0.4;
+    p.grabTickCount = 0;
+    p.invulnTimer = Math.max(p.invulnTimer, 1.1);
+    p.panic = Math.min(100, (p.panic || 0) + 20);
+    this.dropStyleOnDamage();
+    this.emit('callout', { x: p.x, z: p.z, text: 'GRABBED! [Q] BREAK', color: '#f87171' });
+    this.emit('feel', { tier: 'medium' });
+    return true;
+  }
+
+  breakGrab(award = true) {
+    const p = this.player;
+    if (!p.grabbedBy) return false;
+    p.grabbedBy = null;
+    p.grabTimer = 0;
+    p.invulnTimer = Math.max(p.invulnTimer, 0.8);
+    if (award) {
+      this.awardStyle('grab_break', 8);
+      this.emit('callout', { x: p.x, z: p.z, text: 'BROKE FREE', color: '#4ade80' });
+    }
+    return true;
+  }
+
+  /** Single owner of run-ending: penalty, state change and event. */
+  endRun() {
+    if (this.state !== 'PLAYING') return;
+    this.styleScore = Math.round(this.styleScore * 0.25);
+    this.state = 'GAME_OVER';
+    this.emit('gameOver', {
+      elapsed: this.elapsed,
+      wave: this.wave,
+      kills: this.kills,
+      wallSlams: this.wallSlams,
+    });
+  }
+
+  /** Lose HP outside the hit pipeline (bleeding, bites, infection). */
+  sufferHpLoss(amount) {
+    const p = this.player;
+    p.hp = Math.max(0, p.hp - amount);
+    if (p.hp > 0) return false;
+    this.handlePlayerDown();
+    return true;
+  }
+
+  /** A grab tick that breaks skin: bleeding plus infection. */
+  applyBite() {
+    const p = this.player;
+    p.bleedTimer = Math.max(p.bleedTimer || 0, 5);
+    p.infection = Math.min(100, (p.infection || 0) + 20);
+    const slots = ['arm', 'leg', 'head'];
+    const slot = slots[(p.biteCount || 0) % 3];
+    p.biteCount = (p.biteCount || 0) + 1;
+    p.wounds[slot] = Math.min(2, (p.wounds[slot] || 0) + 1);
+    p.panic = Math.min(100, (p.panic || 0) + 15);
+    this.emit('playerBitten', { infection: p.infection });
+    this.emit('callout', {
+      x: p.x,
+      z: p.z,
+      text: `BITTEN! INFECT ${Math.round(p.infection)}%`,
+      color: '#f87171',
+    });
+  }
+
+  /** CQC pressed during a melee wind-up: perfect/good parry instead of a shove. */
+  tryParry() {
+    const p = this.player;
+    if (p.cqcCooldown > 0) return null;
+    let target = null;
+    let best = 3.2;
+    for (const e of this.enemies) {
+      if (e.grabbed) continue;
+      const windup = Math.max(e.telegraphTimer || 0, e.slamTelegraph || 0);
+      if (windup <= 0) continue;
+      const d = Math.hypot(e.x - p.x, e.z - p.z) - e.radius;
+      if (d < best) {
+        best = d;
+        target = e;
+      }
+    }
+    if (!target) return null;
+    const windup = Math.max(target.telegraphTimer || 0, target.slamTelegraph || 0);
+    if (windup > GOOD_PARRY_WINDOW) return null;
+    if (!this.spendStamina(STAMINA_COSTS.parry)) return null;
+
+    const perfect = windup <= PERFECT_PARRY_WINDOW;
+    target.telegraphTimer = 0;
+    target.slamTelegraph = 0;
+    target.staggerTimer = Math.max(target.staggerTimer, perfect ? 1.2 : 0.4);
+    p.cqcCooldown = 0.65;
+
+    if (perfect) {
+      p.counterTimer = 0.5;
+      this.grantCancel('cqc', 0.6);
+      this.awardStyle('parry', 20);
+      this.emit('parry', { x: p.x, z: p.z, perfect: true });
+      this.emit('callout', {
+        x: target.x,
+        z: target.z,
+        text: 'PERFECT PARRY! COUNTER',
+        color: '#4ade80',
+      });
+    } else {
+      applyImpulse(target, Math.cos(p.aimAngle), Math.sin(p.aimAngle), 500);
+      this.awardStyle('parry_block', 6);
+      this.emit('parry', { x: p.x, z: p.z, perfect: false });
+      this.emit('callout', { x: target.x, z: target.z, text: 'PARRY BLOCK', color: '#94a3b8' });
+    }
+    this.emit('feel', { tier: perfect ? 'medium' : 'small' });
+    return perfect ? 'parry_perfect' : 'parry_good';
+  }
+
   startCqcOrGrab() {
     if (this.state !== 'PLAYING') return null;
     const p = this.player;
     if (p.shieldEnemyId !== null) return 'holding';
+    if (p.grabbedBy) {
+      if (this.spendStamina(GRAB_BREAK_STAMINA)) {
+        this.breakGrab(true);
+        return 'break';
+      }
+      p.grabTimer = Math.max(0, p.grabTimer - 0.2);
+      this.emit('callout', { x: p.x, z: p.z, text: 'STRUGGLE! NO STAMINA', color: '#f87171' });
+      return 'struggle';
+    }
+    const downed = this.findDownedTarget();
+    if (downed) {
+      this.damageEnemy(downed, downed.hp + 999, true);
+      this.awardStyle('stomp', 25);
+      this.emit('stomp', { x: downed.x, z: downed.z });
+      this.emit('callout', { x: downed.x, z: downed.z, text: 'STOMP!', color: '#f97316' });
+      this.emit('feel', { tier: 'medium' });
+      return 'stomp';
+    }
+    const parry = this.tryParry();
+    if (parry) return parry;
 
     // Check for staggered zombie within grab/finisher range
     let grabTarget = null;
@@ -1046,7 +2158,9 @@ export class GunFuSimulation {
         p.hp = Math.min(p.maxHp, p.hp + 10);
         this.grantKineticAmmo(3, 16, 4);
         p.bottles = Math.min(5, (p.bottles || 0) + 1);
-        this.addFlow(35);
+        this.awardStyle('finisher', 35);
+        this.triggerCircuit('ON_FINISHER', { enemy: grabTarget });
+        this.grantCancel('slide', 0.45);
         this.emit('finisher', { x: grabTarget.x, z: grabTarget.z });
         this.emit('feel', { tier: this.getFlowTier() === 'OVERDRIVE' ? 'large' : 'medium' });
         this.emit('callout', {
@@ -1063,6 +2177,7 @@ export class GunFuSimulation {
       p.shieldTimer = 2.2;
       p.shieldHp = 45;
       grabTarget.grabbed = true;
+      this.awardStyle('grab', 5);
       this.emit('callout', {
         x: p.x,
         z: p.z,
@@ -1092,6 +2207,7 @@ export class GunFuSimulation {
     const dirX = Math.cos(p.aimAngle);
     const dirZ = Math.sin(p.aimAngle);
     applyImpulse(e, dirX, dirZ, 1550 * this.stats.impulseMult);
+    this.awardStyle('hurl', 12);
 
     this.emit('cqc', { x: p.x, z: p.z, angle: p.aimAngle, hitCount: 1 });
     this.emit('feel', { tier: 'medium' });
@@ -1102,11 +2218,14 @@ export class GunFuSimulation {
   triggerCqcShove() {
     if (this.state !== 'PLAYING') return false;
     const p = this.player;
-    if (p.cqcCooldown > 0) {
+    const canCancel = p.cancelVerb === 'cqc' && p.cancelTimer > 0;
+    if (p.cqcCooldown > 0 && !canCancel) {
       this.inputBuffer.cqc = 0.13;
       return false;
     }
+    if (canCancel && p.cqcCooldown > 0) this.consumeCancel('cqc');
 
+    if (!this.spendStamina(STAMINA_COSTS.shove)) return false;
     p.cqcCooldown = 0.65;
     this.guide.steps.cqcShoved = true;
     const aimX = Math.cos(p.aimAngle);
@@ -1128,13 +2247,19 @@ export class GunFuSimulation {
 
       hitCount += 1;
       if (e.staggerTimer > 0) hitStaggered = true;
-      e.staggerTimer = Math.max(e.staggerTimer, 0.85);
+      e.staggerTimer = Math.max(e.staggerTimer, 0.85 + (p.counterTimer > 0 ? 0.6 : 0));
       e.dominoDepth = 0;
       e.dominoCooldownIds = new Set();
 
       const impulse = 1050 * this.stats.impulseMult;
-      applyImpulse(e, dx / dist, dz / dist, impulse);
+      applyImpulse(e, aimX, aimZ, impulse);
       this.damageEnemy(e, 16, true);
+    }
+
+    if (hitCount > 0 && p.counterTimer > 0) {
+      p.counterTimer = 0;
+      this.awardStyle('counter', 10);
+      this.emit('callout', { x: p.x, z: p.z, text: 'COUNTER!', color: '#4ade80' });
     }
 
     for (const drum of this.fuelDrums) {
@@ -1156,7 +2281,32 @@ export class GunFuSimulation {
     this.triggerCircuit('ON_CQC_SHOVE', { hitCount });
     this.emit('cqc', { x: p.x, z: p.z, angle: p.aimAngle, hitCount });
     this.emit('feel', { tier: hitCount > 0 ? 'medium' : 'small' });
+    this.grantCancel('slide', 0.4);
     return true;
+  }
+
+  /** Volatile Carrier lobs a short-range acid glob at the player. */
+  spawnAcidSpit(enemy, target) {
+    const dx = target.x - enemy.x;
+    const dz = target.z - enemy.z;
+    const len = Math.hypot(dx, dz) || 0.001;
+    this.projectiles.push({
+      id: this.nextId++,
+      kind: 'acid',
+      x: enemy.x,
+      z: enemy.z,
+      originX: enemy.x,
+      originZ: enemy.z,
+      vx: (dx / len) * 14,
+      vz: (dz / len) * 14,
+      damage: 10,
+      penetration: 0,
+      bouncesLeft: 0,
+      radius: 0.3,
+      life: 1.1,
+      hitIds: new Set(),
+    });
+    this.emit('acidSpit', { x: enemy.x, z: enemy.z });
   }
 
   applyExplosion(x, z, opts = {}) {
@@ -1191,7 +2341,7 @@ export class GunFuSimulation {
     return this.enemySystem.update(dt);
   }
 
-  damagePlayer(amount) {
+  damagePlayer(amount, fromX = null, fromZ = null) {
     const p = this.player;
     // Human Shield absorbs incoming damage first
     if (p.shieldEnemyId !== null && p.shieldHp > 0) {
@@ -1212,18 +2362,18 @@ export class GunFuSimulation {
     p.hp = Math.max(0, p.hp - amount);
     p.invulnTimer = 0.65;
     p.hitFlash = 0.25;
+    if (fromX !== null && fromZ !== null) {
+      p.hitFromAngle = Math.atan2(fromZ - p.z, fromX - p.x);
+      p.hitDirectionTimer = 0.8;
+    }
     this.emit('playerHit', { damage: amount });
     this.emit('feel', { tier: 'medium' });
+    this.dropStyleOnDamage();
+    p.panic = Math.min(100, (p.panic || 0) + 25);
+    if (amount >= 20) this.knockDownPlayer();
 
-    if (p.hp <= 0) {
-      this.state = 'GAME_OVER';
-      this.emit('gameOver', {
-        elapsed: this.elapsed,
-        wave: this.wave,
-        kills: this.kills,
-        wallSlams: this.wallSlams,
-      });
-    }
+    // Bank-or-push: death keeps only 25% of the unbanked score (endRun owns it).
+    if (p.hp <= 0) this.handlePlayerDown();
   }
 
   updateProjectiles(dt) {
@@ -1245,20 +2395,72 @@ export class GunFuSimulation {
       const dx = p.x - item.x;
       const dz = p.z - item.z;
       const dist = Math.hypot(dx, dz) || 0.001;
-      if (dist < 4.5) {
-        item.x += (dx / dist) * 15 * dt;
-        item.z += (dz / dist) * 15 * dt;
+      // Touch mode auto-vacuums small drops (XP / ammo / molotovs) from further away
+      // so phones do not need pixel-perfect pickup walking.
+      const assisted =
+        this.autoPickup &&
+        (item.kind === 'xp' || item.kind === 'ammo' || item.kind === 'bottle');
+      const magnetRadius = assisted ? 9.0 : 4.5;
+      const pullSpeed = assisted ? 20 : 15;
+      if (dist < magnetRadius) {
+        item.x += (dx / dist) * pullSpeed * dt;
+        item.z += (dz / dist) * pullSpeed * dt;
       }
-      if (dist < p.radius + 0.5) {
+      const collectRadius = assisted ? 1.4 : p.radius + 0.5;
+      if (dist < collectRadius) {
         this.pickups.splice(i, 1);
         if (item.kind === 'bottle') {
           p.bottles = Math.min(5, (p.bottles || 0) + 1);
           this.emit('callout', {
             x: item.x,
             z: item.z,
-            text: `+1 BOTTLE (${p.bottles})`,
+            text: `+1 MOLOTOV (${p.bottles})`,
             color: '#f59e0b',
           });
+        } else if (item.kind === 'melee') {
+          const prop = getMeleePropById(item.propId);
+          p.meleeWeapon = { propId: prop.id, durability: prop.durability };
+          this.emit('meleePickup', { propId: prop.id });
+          this.emit('callout', {
+            x: item.x,
+            z: item.z,
+            text: `${prop.name} [LMB SWING]`,
+            color: '#f97316',
+          });
+        } else if (item.kind === 'ammo') {
+          const r = p.reserves;
+          r.pistol_9mm = Math.min(96, (r.pistol_9mm || 0) + item.value);
+          this.emit('callout', {
+            x: item.x,
+            z: item.z,
+            text: `+${item.value} 9MM`,
+            color: '#eab308',
+          });
+        } else if (item.kind === 'medkit') {
+          p.hp = Math.min(p.maxHp, p.hp + item.value);
+          p.bleedTimer = 0;
+          p.infection = Math.max(0, (p.infection || 0) - 30);
+          const w = p.wounds;
+          const worst = ['arm', 'leg', 'head'].reduce(
+            (a, b) => ((w[b] || 0) > (w[a] || 0) ? b : a),
+            'arm'
+          );
+          if ((w[worst] || 0) > 0) w[worst] -= 1;
+          this.emit('callout', {
+            x: item.x,
+            z: item.z,
+            text: `+${item.value} HP`,
+            color: '#f87171',
+          });
+        } else if (item.kind === 'bandage') {
+          p.bleedTimer = 0;
+          this.emit('callout', { x: item.x, z: item.z, text: 'BANDAGED', color: '#f8fafc' });
+        } else if (item.kind === 'painkillers') {
+          p.panic = 0;
+          this.emit('callout', { x: item.x, z: item.z, text: 'PAINKILLERS', color: '#60a5fa' });
+        } else if (item.kind === 'adrenaline') {
+          this.focusTimer = Math.max(this.focusTimer || 0, 2);
+          this.emit('callout', { x: item.x, z: item.z, text: 'ADRENALINE!', color: '#facc15' });
         } else {
           p.xp += item.value;
           if (p.xp >= p.xpToNext) {

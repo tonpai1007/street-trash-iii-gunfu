@@ -6,9 +6,11 @@
 
 export const MAX_CHAIN_DEPTH = 4;
 
+export const BASE_PLAYER_SPEED = 4.4;
+
 export const STAT_CLAMPS = {
   minMaxHp: 40,
-  minSpeed: 5.5,
+  minSpeed: 3.6,
   minFireInterval: 0.08,
   minSlideCooldown: 0.45,
   minAmmo: 2,
@@ -22,6 +24,10 @@ const TRIGGERS = [
   { id: 'ON_EMPTY_MAG_THROW', tag: 'BALLISTIC', prefix: 'MAG-TOSS', label: 'On Empty-Mag Throw' },
   { id: 'ON_KILL', tag: 'CHAIN', prefix: 'EXECUTION', label: 'On Kill' },
   { id: 'CLOSE_RANGE', tag: 'POINT-BLANK', prefix: 'MUZZLE', label: 'Close-Range Hit' },
+  { id: 'ON_RANK_UP', tag: 'STYLE', prefix: 'RANK', label: 'On Rank Up' },
+  { id: 'ON_RANK_DOWN', tag: 'STYLE', prefix: 'HEAT', label: 'On Rank Loss' },
+  { id: 'ON_FINISHER', tag: 'CQC', prefix: 'EXECUTION', label: 'On Finisher' },
+  { id: 'ON_DOMINO_KILL', tag: 'IMPACT', prefix: 'BOWLING', label: 'On Domino Kill' },
 ];
 
 const ACTIONS = [
@@ -107,6 +113,20 @@ const ACTIONS = [
   },
 ];
 
+const ACTION_FAMILIES = {
+  DOMINO_IMPULSE: 'BOWLER',
+  SHRAPNEL_DRUM: 'BOWLER',
+  WALL_SLAM_CRUSH: 'EXECUTIONER',
+  KICK_RELOAD: 'EXECUTIONER',
+  STEEL_RICOCHET: 'RICOCHET',
+  OVER_PENETRATION: 'RICOCHET',
+  HOLLOW_POINT: 'GUNSLINGER',
+  TACTICAL_MAG: 'GUNSLINGER',
+  ADRENALINE_SLIDE: 'SURVIVOR',
+  KEVLAR_PATCH: 'SURVIVOR',
+};
+for (const action of ACTIONS) action.family = ACTION_FAMILIES[action.id] || 'CORE';
+
 const DRAWBACKS = [
   { id: 'NONE', suffix: 'I', mult: 1.0, incompat: [], label: null, apply: () => {} },
   {
@@ -171,6 +191,9 @@ export function createCircuitCompiler(rng = Math.random) {
         id: signature,
         signature,
         tag: trigger.tag,
+        family: action.family,
+        rarity: drawback.id === 'NONE' ? 'common' : 'rare',
+        isUpgrade: equippedNodes.some((n) => n.actionId === action.id),
         title: `${trigger.prefix} ${action.noun} ${drawback.suffix}`,
         description: action.desc(trigger, scalar),
         drawbackLabel: drawback.label,
@@ -259,12 +282,26 @@ export function computeGunFuStats(equippedNodes = []) {
     if (drawback) drawback.apply(stats);
   }
 
+  // Named families: 2+ nodes of one family grant a set bonus.
+  const familyCounts = {};
+  for (const node of equippedNodes) {
+    const action = ACTIONS.find((a) => a.id === node.actionId);
+    if (!action) continue;
+    familyCounts[action.family] = (familyCounts[action.family] || 0) + 1;
+  }
+  if ((familyCounts.BOWLER || 0) >= 2) stats.impulseMult += 0.15;
+  if ((familyCounts.EXECUTIONER || 0) >= 2) stats.wallSlamMult += 0.15;
+  if ((familyCounts.RICOCHET || 0) >= 2) stats.ricochetBounces += 1;
+  if ((familyCounts.GUNSLINGER || 0) >= 2) stats.bulletDamageMult += 0.1;
+  if ((familyCounts.SURVIVOR || 0) >= 2) stats.bonusMaxHp += 15;
+  stats.familyCounts = familyCounts;
+
   // Enforce STAT_CLAMPS invariants
   stats.maxHp = Math.max(
     STAT_CLAMPS.minMaxHp,
     Math.round((100 + stats.bonusMaxHp) * stats.maxHpMult)
   );
-  stats.speed = Math.max(STAT_CLAMPS.minSpeed, 8.2 * stats.moveSpeedMult);
+  stats.speed = Math.max(STAT_CLAMPS.minSpeed, BASE_PLAYER_SPEED * stats.moveSpeedMult);
   stats.fireInterval = Math.max(STAT_CLAMPS.minFireInterval, stats.fireInterval);
   stats.slideCooldown = Math.max(STAT_CLAMPS.minSlideCooldown, 1.55 * stats.slideCooldownMult);
   stats.maxAmmo = Math.max(STAT_CLAMPS.minAmmo, 12 + stats.bonusAmmo);

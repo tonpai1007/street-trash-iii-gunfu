@@ -2,10 +2,20 @@ import * as THREE from 'three';
 import { SPRITE_PROPS, createSpritePropFactory, setSpriteFrame } from './spriteProps.js';
 import { frameIndexForAngle } from './facing.js';
 
+/** Per-sector visual themes; index matches the 3x2 sector ring. */
+export const SECTOR_THEMES = [
+  { floor: '#242b3a', building: 0x3a465c, lamp: 0xf59e0b, fog: 0x0b101b },
+  { floor: '#2a2637', building: 0x4a3f63, lamp: 0xd946ef, fog: 0x120b1b },
+  { floor: '#1f2b2b', building: 0x3f5a52, lamp: 0x34d399, fog: 0x0b1613 },
+  { floor: '#2f2a24', building: 0x5c4a33, lamp: 0xfbbf24, fog: 0x1b140b },
+  { floor: '#262b33', building: 0x415066, lamp: 0x38bdf8, fog: 0x0b111b },
+  { floor: '#2b2328', building: 0x5c3a48, lamp: 0xf87171, fog: 0x160b10 },
+];
+
 export class GunFuRenderer {
   constructor(canvas, obstacles, oilSlicks, arenaHalf = 34) {
     this.canvas = canvas;
-    this.frustumSize = 25;
+    this.frustumSize = 34;
     this.camTarget = new THREE.Vector3(0, 0, 0);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -18,11 +28,11 @@ export class GunFuRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 1.38;
     this.renderer.setClearColor(0x0b101b, 1);
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2(0x0b101b, 0.011);
+    this.scene.fog = new THREE.FogExp2(0x0b101b, 0.0055);
 
     const aspect =
       (canvas.clientWidth || window.innerWidth) /
@@ -50,21 +60,26 @@ export class GunFuRenderer {
     this.telegraphMeshes = new Map();
     this.projMeshes = new Map();
     this.pickupMeshes = new Map();
+    this.corpseMeshes = new Map();
     this.drumMeshes = new Map();
     this.fireMeshes = new Map();
     this.fuseMeshes = new Map();
     this.alarmMeshes = new Map();
     this.fxList = [];
+    this.impactList = [];
     this.occluderBuildings = [];
     this.floorTextures = {};
+    this.telegraphMode = 'color';
+    this.telegraphTextures = {};
     this.muzzleFlashTimer = 0;
     this.builtAct = 0;
+    this.sectorIndex = 0;
 
     this.setupLights();
     this.setupSharedAssets();
     this.setupRain();
     this.spriteFactory = createSpritePropFactory();
-    this.rebuildArena(obstacles, oilSlicks, arenaHalf, false);
+    this.rebuildArena(obstacles, oilSlicks, arenaHalf, false, 0);
     this.setupPlayerRig();
     this.setupExtractionProps();
     this.resize();
@@ -81,6 +96,39 @@ export class GunFuRenderer {
     return Boolean(eco);
   }
 
+  /** Striped telegraph texture: shape cue, not just color. */
+  getTelegraphTexture(mode = this.telegraphMode) {
+    if (this.telegraphTextures[mode]) return this.telegraphTextures[mode];
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 16;
+    const c = canvas.getContext('2d');
+    c.fillStyle = mode === 'contrast' ? '#ffffff' : 'rgba(239, 68, 68, 0.85)';
+    c.fillRect(0, 0, 64, 16);
+    c.fillStyle = mode === 'contrast' ? '#000000' : '#7f1d1d';
+    for (let x = 0; x < 64; x += 16) c.fillRect(x, 0, 8, 16);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(4, 1);
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    this.telegraphTextures[mode] = tex;
+    return tex;
+  }
+
+  setTelegraphMode(mode) {
+    this.telegraphMode = mode === 'contrast' ? 'contrast' : 'color';
+    const tex = this.getTelegraphTexture();
+    for (const tele of this.telegraphMeshes.values()) {
+      if (!tele.material) continue;
+      tele.material.map = tex;
+      tele.material.opacity = this.telegraphMode === 'contrast' ? 0.85 : 0.65;
+      tele.material.needsUpdate = true;
+    }
+    return this.telegraphMode;
+  }
+
   triggerMuzzleFlash(x, z, angle) {
     if (!this.muzzleLight) return;
     this.muzzleLight.position.set(
@@ -91,8 +139,8 @@ export class GunFuRenderer {
     this.muzzleFlashTimer = 0.075;
   }
 
-  getAsphaltTextures(isRooftop) {
-    const key = isRooftop ? 'rooftop' : 'street';
+  getAsphaltTextures(isRooftop, theme = SECTOR_THEMES[0]) {
+    const key = isRooftop ? 'rooftop' : `street:${theme.floor}`;
     if (this.floorTextures[key]) return this.floorTextures[key];
 
     const size = 256;
@@ -106,7 +154,7 @@ export class GunFuRenderer {
     roughCanvas.height = size;
     const rCtx = roughCanvas.getContext('2d');
 
-    aCtx.fillStyle = isRooftop ? '#1d2432' : '#141923';
+    aCtx.fillStyle = isRooftop ? '#2b3446' : theme.floor;
     aCtx.fillRect(0, 0, size, size);
 
     rCtx.fillStyle = isRooftop ? '#d4d4d4' : '#c8c8c8';
@@ -116,8 +164,8 @@ export class GunFuRenderer {
     for (let i = 0; i < 2400; i += 1) {
       const px = (i * 73) % size;
       const py = (i * 137) % size;
-      const bright = i % 3 === 0 ? 36 : 16;
-      aCtx.fillStyle = `rgb(${bright}, ${bright + 4}, ${bright + 10})`;
+      const bright = i % 3 === 0 ? 56 : 30;
+      aCtx.fillStyle = `rgb(${bright}, ${bright + 5}, ${bright + 12})`;
       aCtx.fillRect(px, py, 2, 2);
     }
 
@@ -139,7 +187,7 @@ export class GunFuRenderer {
         rCtx.ellipse(cx, cy, rx, ry, 0.35, 0, Math.PI * 2);
         rCtx.fill();
 
-        aCtx.fillStyle = 'rgba(7, 10, 16, 0.36)';
+        aCtx.fillStyle = 'rgba(8, 12, 20, 0.30)';
         aCtx.beginPath();
         aCtx.ellipse(cx, cy, rx * 0.9, ry * 0.9, 0.35, 0, Math.PI * 2);
         aCtx.fill();
@@ -165,10 +213,10 @@ export class GunFuRenderer {
   }
 
   setupLights() {
-    this.hemiLight = new THREE.HemisphereLight(0x94a3b8, 0x0f172a, 0.9);
+    this.hemiLight = new THREE.HemisphereLight(0x94a3b8, 0x0f172a, 1.15);
     this.scene.add(this.hemiLight);
 
-    this.dirLight = new THREE.DirectionalLight(0xffedd5, 1.45);
+    this.dirLight = new THREE.DirectionalLight(0xffedd5, 1.75);
     this.dirLight.position.set(18, 30, 14);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
@@ -191,7 +239,7 @@ export class GunFuRenderer {
   }
 
   setupRain() {
-    const count = 180;
+    const count = 90;
     const positions = new Float32Array(count * 6);
     this.rainDrops = [];
     for (let i = 0; i < count; i += 1) {
@@ -203,32 +251,38 @@ export class GunFuRenderer {
       positions[idx] = x;
       positions[idx + 1] = y;
       positions[idx + 2] = z;
-      positions[idx + 3] = x + 0.14;
-      positions[idx + 4] = y + 0.85;
-      positions[idx + 5] = z + 0.06;
+      positions[idx + 3] = x + 0.35;
+      positions[idx + 4] = y + 1.6;
+      positions[idx + 5] = z + 0.12;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.LineBasicMaterial({
-      color: 0x94a3b8,
+      color: 0x7dd3fc,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.13,
     });
     this.rainLines = new THREE.LineSegments(geo, mat);
     this.rainLines.frustumCulled = false;
+    this.rainEnabled = true;
     this.scene.add(this.rainLines);
   }
 
+  setRainEnabled(enabled) {
+    this.rainEnabled = Boolean(enabled);
+    if (this.rainLines) this.rainLines.visible = this.rainEnabled;
+  }
+
   updateRain(dt) {
-    if (!this.rainLines) return;
+    if (!this.rainLines || !this.rainEnabled) return;
     const pos = this.rainLines.geometry.attributes.position;
     const cx = this.camTarget.x;
     const cz = this.camTarget.z;
     for (let i = 0; i < this.rainDrops.length; i += 1) {
       const d = this.rainDrops[i];
-      d.x -= 3.5 * dt;
-      d.y -= 26 * dt;
-      d.z -= 1.5 * dt;
+      d.x -= 6 * dt;
+      d.y -= 34 * dt;
+      d.z -= 2 * dt;
       if (d.y < 0) {
         d.y = 13 + Math.random() * 2;
         d.x = cx + (Math.random() - 0.5) * 36;
@@ -238,9 +292,9 @@ export class GunFuRenderer {
       pos.array[idx] = d.x;
       pos.array[idx + 1] = d.y;
       pos.array[idx + 2] = d.z;
-      pos.array[idx + 3] = d.x + 0.14;
-      pos.array[idx + 4] = d.y + 0.85;
-      pos.array[idx + 5] = d.z + 0.06;
+      pos.array[idx + 3] = d.x + 0.35;
+      pos.array[idx + 4] = d.y + 1.6;
+      pos.array[idx + 5] = d.z + 0.12;
     }
     pos.needsUpdate = true;
   }
@@ -261,7 +315,10 @@ export class GunFuRenderer {
     }
   }
 
-  rebuildArena(obstacles, oilSlicks, arenaHalf, isRooftop) {
+  rebuildArena(obstacles, oilSlicks, arenaHalf, isRooftop, sectorIndex = 0) {
+    this.sectorIndex = sectorIndex;
+    const theme = SECTOR_THEMES[sectorIndex % SECTOR_THEMES.length];
+    if (this.scene.fog) this.scene.fog.color.setHex(theme.fog);
     while (this.arenaGroup.children.length > 0) {
       const child = this.arenaGroup.children.pop();
       this.arenaGroup.remove(child);
@@ -271,7 +328,7 @@ export class GunFuRenderer {
     this.builtAct = isRooftop ? 3 : 1;
 
     const size = arenaHalf * 2;
-    const tex = this.getAsphaltTextures(isRooftop);
+    const tex = this.getAsphaltTextures(isRooftop, theme);
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(size, size),
       new THREE.MeshStandardMaterial({
@@ -286,11 +343,11 @@ export class GunFuRenderer {
     this.arenaGroup.add(floor);
 
     if (!isRooftop) {
-      const lampNW = new THREE.PointLight(0xf59e0b, 3.2, 13, 1.7);
+      const lampNW = new THREE.PointLight(theme.lamp, 3.2, 13, 1.7);
       lampNW.position.set(-12.2, 3.4, -12.2);
       this.arenaGroup.add(lampNW);
 
-      const lampSE = new THREE.PointLight(0xf59e0b, 3.2, 13, 1.7);
+      const lampSE = new THREE.PointLight(theme.lamp, 3.2, 13, 1.7);
       lampSE.position.set(12.2, 3.4, 12.2);
       this.arenaGroup.add(lampSE);
     }
@@ -346,7 +403,7 @@ export class GunFuRenderer {
 
     // Oil Slicks
     const oilMat = new THREE.MeshStandardMaterial({
-      color: 0x090d16,
+      color: 0x0e1624,
       roughness: 0.08,
       metalness: 0.85,
     });
@@ -354,7 +411,7 @@ export class GunFuRenderer {
       color: 0x38bdf8,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.55,
     });
     for (const slick of oilSlicks) {
       const disc = new THREE.Mesh(new THREE.CircleGeometry(slick.radius, 32), oilMat);
@@ -373,15 +430,16 @@ export class GunFuRenderer {
     }
 
     // Obstacles (Buildings, Cars, or Rooftop HVACs)
-    const buildingMat = new THREE.MeshStandardMaterial({ color: 0x262f40, roughness: 0.85 });
+    const buildingMat = new THREE.MeshStandardMaterial({ color: 0x3a465c, roughness: 0.85 });
     const hvacMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.5 });
-    const roofTrimMat = new THREE.MeshBasicMaterial({ color: 0x64748b });
+    const roofTrimMat = new THREE.MeshBasicMaterial({ color: 0x8593ad });
 
     for (const obs of obstacles) {
-      if (obs.kind === 'building' || obs.kind === 'hvac') {
+      if (obs.kind === 'building' || obs.kind === 'hvac' || obs.kind === 'barricade') {
+        const isBarricade = obs.kind === 'barricade';
         const mat = new THREE.MeshStandardMaterial({
-          color: obs.kind === 'hvac' ? 0x475569 : 0x262f40,
-          roughness: obs.kind === 'hvac' ? 0.55 : 0.85,
+          color: isBarricade ? 0x8b5a2b : obs.kind === 'hvac' ? 0x475569 : theme.building,
+          roughness: isBarricade ? 0.9 : obs.kind === 'hvac' ? 0.55 : 0.85,
           metalness: obs.kind === 'hvac' ? 0.5 : 0,
           transparent: true,
           opacity: 1.0,
@@ -393,7 +451,7 @@ export class GunFuRenderer {
         this.arenaGroup.add(mesh);
 
         const trimMat = new THREE.MeshBasicMaterial({
-          color: 0x64748b,
+          color: 0x8593ad,
           transparent: true,
           opacity: 1.0,
         });
@@ -503,6 +561,19 @@ export class GunFuRenderer {
     shadow.position.y = 0.02;
     this.playerGroup.add(shadow);
 
+    const playerRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.5, 0.62, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.6,
+      })
+    );
+    playerRing.rotation.x = -Math.PI / 2;
+    playerRing.position.y = 0.03;
+    this.playerGroup.add(playerRing);
+
     const pCfg = SPRITE_PROPS.characters.player;
     this.playerSprite = this.spriteFactory.createSprite(pCfg.url, pCfg.h, {
       centerY: 0.04,
@@ -536,6 +607,27 @@ export class GunFuRenderer {
     this.cursorGroup.add(curRing);
     this.cursorGroup.position.y = 0.05;
     this.scene.add(this.cursorGroup);
+
+    // Damage-direction indicator: a red spike pointing at the attacker.
+    this.hitIndicatorGroup = new THREE.Group();
+    this.hitIndicatorLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0, 0, 1.8),
+      ]),
+      new THREE.LineBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.9 })
+    );
+    this.hitIndicatorGroup.add(this.hitIndicatorLine);
+    const arrowGeo = new THREE.ConeGeometry(0.18, 0.4, 4);
+    arrowGeo.rotateX(Math.PI / 2); // point along local +Z
+    this.hitIndicatorArrow = new THREE.Mesh(
+      arrowGeo,
+      new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.9 })
+    );
+    this.hitIndicatorArrow.position.z = 1.8;
+    this.hitIndicatorGroup.add(this.hitIndicatorArrow);
+    this.hitIndicatorGroup.visible = false;
+    this.scene.add(this.hitIndicatorGroup);
   }
 
   setupSharedAssets() {
@@ -553,6 +645,7 @@ export class GunFuRenderer {
       fuse: new THREE.CylinderGeometry(0.32, 0.32, 0.9, 10),
       ring: new THREE.RingGeometry(0.85, 1.0, 32),
       fire: new THREE.CircleGeometry(1, 22),
+      spark: new THREE.BoxGeometry(0.09, 0.09, 0.09),
     };
   }
 
@@ -767,6 +860,19 @@ export class GunFuRenderer {
         shadow.position.y = 0.02;
         group.add(shadow);
 
+        const threatRing = new THREE.Mesh(
+          new THREE.RingGeometry(e.radius + 0.05, e.radius + 0.15, 20),
+          new THREE.MeshBasicMaterial({
+            color: 0xef4444,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.25,
+          })
+        );
+        threatRing.rotation.x = -Math.PI / 2;
+        threatRing.position.y = 0.025;
+        group.add(threatRing);
+
         const cfg =
           SPRITE_PROPS.characters.enemies[e.type] ||
           SPRITE_PROPS.characters.enemies.walker;
@@ -791,7 +897,8 @@ export class GunFuRenderer {
         const baseH = sprite.userData.baseHeight || 1.85;
         setSpriteFrame(sprite, frameIndexForAngle(e.facingAngle));
         sprite.scale.set(baseH * aspect, baseH, 1);
-        sprite.material.rotation = e.staggerTimer > 0 ? 0.25 : 0;
+        sprite.material.rotation =
+          e.downedTimer > 0 ? Math.PI / 2 : e.staggerTimer > 0 ? 0.25 : 0;
 
         if (e.hitFlash > 0) {
           sprite.material.color.setHex(0xff9999);
@@ -801,6 +908,8 @@ export class GunFuRenderer {
           sprite.material.color.setHex(0xfde68a);
         } else if (e.staggerTimer > 0) {
           sprite.material.color.setHex(0x38bdf8);
+        } else if (e.elite) {
+          sprite.material.color.setHex(0xfbbf24);
         } else {
           sprite.material.color.setHex(0xffffff);
         }
@@ -812,10 +921,10 @@ export class GunFuRenderer {
           tele = new THREE.Mesh(
             new THREE.PlaneGeometry(8.0, 0.85),
             new THREE.MeshBasicMaterial({
-              color: 0xef4444,
+              map: this.getTelegraphTexture(),
               side: THREE.DoubleSide,
               transparent: true,
-              opacity: 0.55,
+              opacity: this.telegraphMode === 'contrast' ? 0.85 : 0.65,
             })
           );
           tele.rotation.x = -Math.PI / 2;
@@ -856,7 +965,7 @@ export class GunFuRenderer {
         mesh = new THREE.Mesh(
           isMag ? this.geos.mag : this.geos.bullet,
           new THREE.MeshBasicMaterial({
-            color: isMag ? 0xfacc15 : p.kind === 'bottle' ? 0xf59e0b : 0xfef08a,
+            color: isMag ? 0xfacc15 : p.kind === 'bottle' ? 0xf59e0b : p.kind === 'acid' ? 0xa3e635 : 0xfef08a,
           })
         );
         this.scene.add(mesh);
@@ -888,7 +997,22 @@ export class GunFuRenderer {
         mesh = new THREE.Mesh(
           this.geos.xp,
           new THREE.MeshBasicMaterial({
-            color: item.kind === 'bottle' ? 0xf59e0b : 0x4ade80,
+            color:
+              item.kind === 'bottle'
+                ? 0xf59e0b
+                : item.kind === 'medkit'
+                  ? 0xf87171
+                  : item.kind === 'melee'
+                    ? 0xf97316
+                    : item.kind === 'ammo'
+                      ? 0xeab308
+                      : item.kind === 'bandage'
+                        ? 0xf8fafc
+                        : item.kind === 'painkillers'
+                          ? 0x60a5fa
+                          : item.kind === 'adrenaline'
+                            ? 0xfacc15
+                            : 0x4ade80,
           })
         );
         this.scene.add(mesh);
@@ -903,6 +1027,32 @@ export class GunFuRenderer {
         this.scene.remove(mesh);
         mesh.material.dispose();
         this.pickupMeshes.delete(id);
+      }
+    }
+  }
+
+  syncCorpses(corpses) {
+    const activeIds = new Set();
+    for (const c of corpses) {
+      activeIds.add(c.id);
+      let mesh = this.corpseMeshes.get(c.id);
+      if (!mesh) {
+        mesh = new THREE.Mesh(
+          new THREE.CircleGeometry(c.radius, 14),
+          new THREE.MeshBasicMaterial({ color: 0x3f1d24, transparent: true, opacity: 0.85 })
+        );
+        mesh.rotation.x = -Math.PI / 2;
+        this.scene.add(mesh);
+        this.corpseMeshes.set(c.id, mesh);
+      }
+      mesh.position.set(c.x, 0.03, c.z);
+    }
+    for (const [id, mesh] of this.corpseMeshes.entries()) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(mesh);
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+        this.corpseMeshes.delete(id);
       }
     }
   }
@@ -923,10 +1073,49 @@ export class GunFuRenderer {
     }
   }
 
+  spawnImpact(x, z, color = 0xef4444, count = 6) {
+    for (let i = 0; i < count; i += 1) {
+      const mesh = new THREE.Mesh(
+        this.geos.spark,
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 1 })
+      );
+      mesh.position.set(x, 0.5, z);
+      this.scene.add(mesh);
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 2 + Math.random() * 3;
+      this.impactList.push({
+        mesh,
+        vx: Math.cos(angle) * speed,
+        vy: 2 + Math.random() * 2.5,
+        vz: Math.sin(angle) * speed,
+        life: 0,
+        duration: 0.3 + Math.random() * 0.2,
+      });
+    }
+  }
+
+  updateImpacts(dt) {
+    for (let i = this.impactList.length - 1; i >= 0; i -= 1) {
+      const it = this.impactList[i];
+      it.life += dt;
+      it.vy -= 14 * dt;
+      it.mesh.position.x += it.vx * dt;
+      it.mesh.position.y = Math.max(0.05, it.mesh.position.y + it.vy * dt);
+      it.mesh.position.z += it.vz * dt;
+      const t = it.life / it.duration;
+      it.mesh.material.opacity = Math.max(0, 1 - t);
+      if (t >= 1) {
+        this.scene.remove(it.mesh);
+        it.mesh.material.dispose();
+        this.impactList.splice(i, 1);
+      }
+    }
+  }
+
   render(sim, realDt, shakeOffset = { offsetX: 0, offsetZ: 0 }) {
     const wantRooftop = sim.act === 3;
     if ((wantRooftop && this.builtAct !== 3) || (!wantRooftop && this.builtAct === 3)) {
-      this.rebuildArena(sim.obstacles, sim.oilSlicks, sim.arenaHalf, wantRooftop);
+      this.rebuildArena(sim.obstacles, sim.oilSlicks, sim.arenaHalf, wantRooftop, sim.roomIndex);
     }
 
     this.liftPad.visible = sim.act === 2 && sim.liftPos.active;
@@ -972,13 +1161,25 @@ export class GunFuRenderer {
     const pBob = pSpeed > 0.6 && p.slideTimer <= 0 ? Math.abs(Math.sin(sim.elapsed * 11)) * 0.08 : 0;
     this.playerGroup.position.set(p.x, pBob, p.z);
 
+    if (this.hitIndicatorGroup) {
+      const showHit = (p.hitDirectionTimer || 0) > 0;
+      this.hitIndicatorGroup.visible = showHit;
+      if (showHit) {
+        this.hitIndicatorGroup.position.set(p.x, 0.6, p.z);
+        this.hitIndicatorGroup.rotation.y = Math.PI / 2 - p.hitFromAngle;
+      }
+    }
+
     if (this.playerSprite) {
       const aspect = this.playerSprite.userData.aspect || 1;
       const baseH = this.playerSprite.userData.baseHeight || 1.95;
       setSpriteFrame(this.playerSprite, frameIndexForAngle(p.aimAngle));
       const slideSquash = p.slideTimer > 0 ? 0.72 : 1.0;
       this.playerSprite.scale.set(baseH * aspect, baseH * slideSquash, 1);
-      this.playerSprite.material.rotation = p.slideTimer > 0 ? -0.25 : 0;
+      this.playerSprite.material.rotation =
+        p.knockdownTimer > 0 ? Math.PI / 2 : p.slideTimer > 0 ? -0.25 : 0;
+      this.playerSprite.material.opacity =
+        p.invulnTimer > 0 && p.hitFlash <= 0 && Math.sin(sim.elapsed * 40) < 0 ? 0.35 : 1;
 
       if (p.hitFlash > 0) {
         this.playerSprite.material.color.setHex(0xef4444);
@@ -1009,7 +1210,9 @@ export class GunFuRenderer {
     this.syncEnemies(sim.enemies, sim.elapsed);
     this.syncProjectiles(sim.projectiles);
     this.syncPickups(sim.pickups);
+    this.syncCorpses(sim.corpses);
     this.updateFx(realDt);
+    this.updateImpacts(realDt);
     this.updateRain(realDt);
     this.updateBuildingOcclusion(p, realDt);
 
@@ -1021,8 +1224,10 @@ export class GunFuRenderer {
     }
 
     const lerpAlpha = 1 - Math.exp(-9 * realDt);
-    this.camTarget.x += (p.x - this.camTarget.x) * lerpAlpha;
-    this.camTarget.z += (p.z - this.camTarget.z) * lerpAlpha;
+    const lookX = Math.max(-4, Math.min(4, (sim.cursor.x - p.x) * 0.25));
+    const lookZ = Math.max(-4, Math.min(4, (sim.cursor.z - p.z) * 0.25));
+    this.camTarget.x += (p.x + lookX - this.camTarget.x) * lerpAlpha;
+    this.camTarget.z += (p.z + lookZ - this.camTarget.z) * lerpAlpha;
 
     const sx = shakeOffset.offsetX || 0;
     const sz = shakeOffset.offsetZ || 0;
