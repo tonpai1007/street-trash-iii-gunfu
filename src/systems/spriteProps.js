@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 
-export const PROP_BASE = '/sprites/Pixel_Worlds_Zombie_Props';
+// Resolve public assets against the deployed base path (works at the site
+// root and under a sub-path such as GitHub Pages).
+const BASE = import.meta.env.BASE_URL || '/';
+const assetUrl = (path) => `${BASE}${path.replace(/^\//, '')}`;
+
+export const PROP_BASE = assetUrl('sprites/Pixel_Worlds_Zombie_Props');
 
 export const SPRITE_PROPS = {
   cars: {
@@ -59,16 +64,16 @@ export const SPRITE_PROPS = {
     { url: `${PROP_BASE}/Industrial_Junk/stack_rusty_oil_drums_2x.png`, x: 12.8, z: -12.8, h: 1.7, flipX: false },
   ],
   characters: {
-    player: { url: '/sprites/iso/operator.png', h: 1.95, frames: 4 },
+    player: { url: assetUrl('sprites/iso/operator.png'), h: 1.95, frames: 4 },
     enemies: {
-      walker: { url: '/sprites/iso/walker.png', h: 1.85, frames: 4 },
-      sprinter: { url: '/sprites/iso/sprinter.png', h: 1.8, frames: 4 },
-      bruiser: { url: '/sprites/iso/bruiser.png', h: 2.35, frames: 4 },
-      lunger: { url: '/sprites/iso/lunger.png', h: 1.75, frames: 4 },
-      volatile: { url: '/sprites/iso/volatile.png', h: 1.95, frames: 4 },
-      screamer: { url: '/sprites/iso/screamer.png', h: 1.85, frames: 4 },
-      crawler: { url: '/sprites/iso/crawler.png', h: 1.15, frames: 4 },
-      boss: { url: '/sprites/iso/boss.png', h: 3.1, frames: 4 },
+      walker: { url: assetUrl('sprites/iso/walker.png'), h: 1.85, frames: 4 },
+      sprinter: { url: assetUrl('sprites/iso/sprinter.png'), h: 1.8, frames: 4 },
+      bruiser: { url: assetUrl('sprites/iso/bruiser.png'), h: 2.35, frames: 4 },
+      lunger: { url: assetUrl('sprites/iso/lunger.png'), h: 1.75, frames: 4 },
+      volatile: { url: assetUrl('sprites/iso/volatile.png'), h: 1.95, frames: 4 },
+      screamer: { url: assetUrl('sprites/iso/screamer.png'), h: 1.85, frames: 4 },
+      crawler: { url: assetUrl('sprites/iso/crawler.png'), h: 1.15, frames: 4 },
+      boss: { url: assetUrl('sprites/iso/boss.png'), h: 3.1, frames: 4 },
     },
   },
 };
