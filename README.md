@@ -33,7 +33,7 @@ Touch-first devices (or anything built with `npm run build:mobile`) get dedicate
 
 ## Installable PWA
 
-Serve a production build (`dist/`, `dist-mobile/`, or `dist-pc/`) over HTTPS or `localhost`, then use the browser's **Install app / Add to Home Screen** action (or the `INSTALL APP` button when offered; iOS Safari shows a Share-sheet install hint). The installed app launches standalone, and the service worker registered in production builds pre-caches the built bundles plus the app shell so one online visit is enough to play offline afterwards.
+Play it at **https://tonpai1007.github.io/street-trash-iii-gunfu/** (GitHub Pages, deployed by `.github/workflows/deploy-pages.yml` on every push to `main`). Serve a production build (`dist/`, `dist-mobile/`, or `dist-pc/`) over HTTPS or `localhost`, then use the browser's **Install app / Add to Home Screen** action (or the `INSTALL APP` button when offered; iOS Safari shows a Share-sheet install hint). The installed app launches standalone, and the service worker registered in production builds pre-caches the built bundles plus the app shell so one online visit is enough to play offline afterwards.
 
 ## PC & Mobile Builds
 
