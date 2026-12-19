@@ -13,6 +13,7 @@ import {
   dispatchCircuitEvent,
 } from './circuit.js';
 import { getMeleePropById, getWeaponById, MELEE_COMBO_STAGES } from './weapons.js';
+import { isReachable } from './navigation.js';
 import { createRng } from '../core/rng.js';
 import { SPECIALISTS, getSpecialistById } from '../core/specialists.js';
 import { EnemySystem } from './enemies.js';
@@ -237,6 +238,21 @@ export class GunFuSimulation {
       return { id: `fuse_${i + 1}`, ...point };
     });
 
+    // Every fuse must be walkable from the spawn point; resample unreachable ones.
+    const origin = { x: 0, z: 0 };
+    for (let i = 0; i < fuses.length; i += 1) {
+      if (isReachable(obstacles, origin, fuses[i], half)) continue;
+      const [sx, sz] = fuseQuadrants[i];
+      for (let a = 0; a < 30; a += 1) {
+        const cand = { x: sx * (15 + rng() * 13), z: sz * (15 + rng() * 13) };
+        if (insideObstacle(cand.x, cand.z, 1.2)) continue;
+        if (!isReachable(obstacles, origin, cand, half)) continue;
+        fuses[i].x = cand.x;
+        fuses[i].z = cand.z;
+        break;
+      }
+    }
+
     const oilSlicks = [];
     for (let i = 0; i < 4; i += 1) {
       let chosen = null;
@@ -294,6 +310,7 @@ export class GunFuSimulation {
           (o) => Math.abs(x - o.x) <= o.w / 2 + 1.5 && Math.abs(z - o.z) <= o.d / 2 + 1.5
         );
         if (blocked) continue;
+        if (!isReachable(this.obstacles, { x: 0, z: 0 }, { x, z }, this.arenaHalf)) continue;
         this.pickups.push({ id: this.nextId++, x, z, kind: 'melee', propId, value: 0 });
         break;
       }
@@ -353,6 +370,7 @@ export class GunFuSimulation {
     this.notorietyWave = 0;
     this.pushMult = 1;
     this.pendingExtraction = null;
+    this.extractionBonus = null;
     this.roomIndex = 0;
     this.roomCooldown = 0;
     this.switchCooldown = 0;
@@ -481,6 +499,7 @@ export class GunFuSimulation {
       barricades: 1 + (this.metaUpgrades.barricade || 0),
       bottleCooldown: 0,
       stunTimer: 0,
+      stunResistTimer: 0,
     };
 
     this.cursor = { x: 5, z: -5 };
@@ -505,6 +524,7 @@ export class GunFuSimulation {
 
     this.guide = {
       visible: false,
+      muted: false,
       completedAt: null,
       steps: {
         moved: false,
@@ -513,6 +533,10 @@ export class GunFuSimulation {
         slid: false,
         cqcShoved: false,
       },
+      tips: [],
+      tipText: null,
+      tipUntil: 0,
+      shownTips: [],
     };
 
     this.events = [];
@@ -542,6 +566,7 @@ export class GunFuSimulation {
         title: 'ACT 1 // STREET SCAVENGE',
         sub: 'COLLECT 4 LIFT FUSES',
       });
+      this.queueGuideTip('verbs', 'CHAIN VERBS: SLAM, DOMINO, MAG THROW & FINISHER FEED FLOW');
     }
   }
 
@@ -683,6 +708,60 @@ export class GunFuSimulation {
       STAT_CLAMPS.minFireInterval,
       (1 / weapon.fireRate) * (this.stats.fireInterval / 0.19) * flowMult
     );
+  }
+
+  /**
+   * Every live movement multiplier composed in one place, so movement, the
+   * pause-screen readout and tuning all read the same numbers.
+   */
+  getMoveSpeedMultiplier() {
+    const p = this.player;
+    const parts = [{ label: 'RANK', value: this.getRank().speedMult }];
+    if (p.grabbedBy) parts.push({ label: 'PINNED', value: 0.25 });
+    if (this.countNearbyEnemies() >= 3) parts.push({ label: 'SWARM', value: 0.85 });
+    if (this.isOnCorpse()) parts.push({ label: 'FOOTING', value: 0.82 });
+    if (p.wounds && p.wounds.leg) parts.push({ label: 'LEG WOUND', value: 1 - 0.1 * p.wounds.leg });
+    const spec = this.getSpecialist().speedMult;
+    if (spec !== 1) parts.push({ label: 'SPECIALIST', value: spec });
+    const total = parts.reduce((m, x) => m * x.value, 1);
+    return { total, parts };
+  }
+
+  /** Human-readable source of truth for every active multiplier (HUD + tuning). */
+  getMultiplierBreakdown() {
+    const p = this.player;
+    const rank = this.getRank();
+    const speed = this.getMoveSpeedMultiplier();
+    const parts = [
+      { label: 'STYLE', value: rank.mult, text: `×${rank.mult} ${rank.id}` },
+      { label: 'SPEED', value: speed.total, text: `×${speed.total.toFixed(2)}` },
+      { label: 'RELOAD', value: rank.reloadMult, text: `×${rank.reloadMult}` },
+    ];
+    for (const s of speed.parts) {
+      if (s.label === 'RANK') continue;
+      parts.push({ label: s.label, value: s.value, text: `×${s.value.toFixed(2)}` });
+    }
+    if (this.pushMult > 1) {
+      parts.push({ label: 'PUSH', value: this.pushMult, text: `×${this.pushMult}` });
+    }
+    if (this.threatLevel === 'menace') {
+      parts.push({ label: 'THREAT', value: 1.5, text: '×1.5 MENACE' });
+    }
+    const meta = this.metaUpgrades || {};
+    if (meta.damage) parts.push({ label: 'HAND LOADS', value: 1 + meta.damage * 0.05, text: `×${(1 + meta.damage * 0.05).toFixed(2)}` });
+    if ((p.panic || 0) >= 1) {
+      parts.push({ label: 'PANIC', value: p.panic, text: `${Math.round(p.panic)}% AIM PENALTY` });
+    }
+    return parts;
+  }
+
+  /** Score decomposition so the end screen can explain the final number. */
+  getScoreBreakdown() {
+    const style = Math.round(this.styleScore * this.pushMult);
+    const waves = Math.max(0, this.wave - 1) * 150;
+    const time = Math.floor(this.elapsed);
+    const threat = this.threatLevel === 'menace' ? 1.5 : 1;
+    return { style, waves, time, threat, total: this.getRunScore() };
   }
 
   getRank() {
@@ -835,7 +914,20 @@ export class GunFuSimulation {
 
   toggleGuide() {
     this.guide.visible = !this.guide.visible;
+    this.guide.muted = !this.guide.visible;
     return this.guide.visible;
+  }
+
+  /**
+   * Stage a one-shot onboarding tip. Tips surface after the basic guide steps
+   * and are deduplicated by id for the whole run.
+   */
+  queueGuideTip(id, text) {
+    const g = this.guide;
+    if (!g || g.shownTips.includes(id) || g.tips.some((t) => t.id === id)) return false;
+    g.tips.push({ id, text });
+    if (!g.muted) g.visible = true;
+    return true;
   }
 
   togglePause() {
@@ -871,6 +963,7 @@ export class GunFuSimulation {
     const pushMult = nextAct === 3 ? 1.5 : 1.0;
     this.pendingExtraction = { nextAct, pushMult };
     this.state = 'EXTRACTION';
+    this.queueGuideTip('extraction', 'EXTRACTION: BANK SECURES SCRAP, PUSH RAISES SCORE');
     this.emit('extractionOffer', {
       nextAct,
       pushMult,
@@ -882,7 +975,10 @@ export class GunFuSimulation {
 
   bankExtraction() {
     if (this.state !== 'EXTRACTION' || !this.pendingExtraction) return false;
-    this.pushMult = Math.max(this.pushMult, this.pendingExtraction.pushMult);
+    const { pushMult } = this.pendingExtraction;
+    this.pushMult = Math.max(this.pushMult, pushMult);
+    // Banking secures the run: its multiplier converts into permanent scrap.
+    this.extractionBonus = { scrap: Math.round(80 * pushMult), pushMult };
     this.pendingExtraction = null;
     this.state = 'VICTORY';
     this.emit('victory', {
@@ -890,6 +986,8 @@ export class GunFuSimulation {
       wave: this.wave,
       kills: this.kills,
       wallSlams: this.wallSlams,
+      banked: true,
+      bonusScrap: this.extractionBonus.scrap,
     });
     return true;
   }
@@ -898,6 +996,7 @@ export class GunFuSimulation {
     if (this.state !== 'EXTRACTION' || !this.pendingExtraction) return false;
     const { nextAct, pushMult } = this.pendingExtraction;
     this.pushMult = Math.max(this.pushMult, pushMult);
+    this.extractionBonus = null;
     this.pendingExtraction = null;
     this.state = 'PLAYING';
     if (nextAct === 3) this.startRooftopAct();
@@ -1064,6 +1163,7 @@ export class GunFuSimulation {
     p.recoilKick = Math.max(0, p.recoilKick - stepDt * 6);
     p.bottleCooldown = Math.max(0, p.bottleCooldown - stepDt);
     p.stunTimer = Math.max(0, (p.stunTimer || 0) - stepDt);
+    p.stunResistTimer = Math.max(0, (p.stunResistTimer || 0) - stepDt);
     this.witchTimeTimer = Math.max(0, this.witchTimeTimer - stepDt);
     this.witchTimeCooldown = Math.max(0, this.witchTimeCooldown - stepDt);
     this.focusTimer = Math.max(0, this.focusTimer - stepDt);
@@ -1206,12 +1306,23 @@ export class GunFuSimulation {
     if (allDone && this.guide.completedAt === null) {
       this.guide.completedAt = this.elapsed;
     }
-    if (
-      this.guide.completedAt !== null &&
-      this.guide.visible &&
-      this.elapsed - this.guide.completedAt > 3.5
-    ) {
-      this.guide.visible = false;
+    if (allDone && this.guide.visible) {
+      if (this.guide.tipText && this.elapsed >= this.guide.tipUntil) {
+        this.guide.tipText = null;
+      }
+      if (!this.guide.tipText && this.guide.tips.length > 0) {
+        const tip = this.guide.tips.shift();
+        this.guide.shownTips.push(tip.id);
+        this.guide.tipText = tip.text;
+        this.guide.tipUntil = this.elapsed + 9;
+      }
+      if (
+        !this.guide.tipText &&
+        this.guide.tips.length === 0 &&
+        this.elapsed - this.guide.completedAt > 3.5
+      ) {
+        this.guide.visible = false;
+      }
     }
   }
 
@@ -1453,14 +1564,9 @@ export class GunFuSimulation {
       }
     } else {
       const move = computeIsoMoveVector(this.keys);
-      const flowSpeedMult = this.getRank().speedMult;
-      const grabSlow = p.grabbedBy ? 0.25 : 1;
-      const surroundSlow = this.countNearbyEnemies() >= 3 ? 0.85 : 1;
-      const corpseSlow = this.isOnCorpse() ? 0.82 : 1;
-      const woundSlow = 1 - 0.1 * ((p.wounds && p.wounds.leg) || 0);
-      const specSpeed = this.getSpecialist().speedMult;
-      p.vx = move.x * this.stats.speed * flowSpeedMult * grabSlow * surroundSlow * corpseSlow * woundSlow * specSpeed;
-      p.vz = move.z * this.stats.speed * flowSpeedMult * grabSlow * surroundSlow * corpseSlow * woundSlow * specSpeed;
+      const speedMods = this.getMoveSpeedMultiplier();
+      p.vx = move.x * this.stats.speed * speedMods.total;
+      p.vz = move.z * this.stats.speed * speedMods.total;
       p.x += p.vx * dt;
       p.z += p.vz * dt;
     }
@@ -2339,6 +2445,19 @@ export class GunFuSimulation {
 
   updateEnemies(dt) {
     return this.enemySystem.update(dt);
+  }
+
+  /**
+   * Screamer screech stun with diminishing returns: a full 0.5s stun if the
+   * player has not been stunned recently, otherwise a 0.15s nudge - so packs of
+   * screamers cannot chain-lock the player.
+   */
+  applyScreechStun() {
+    const p = this.player;
+    const hard = (p.stunResistTimer || 0) <= 0;
+    p.stunTimer = Math.max(p.stunTimer || 0, hard ? 0.5 : 0.15);
+    p.stunResistTimer = 2.5;
+    return hard;
   }
 
   damagePlayer(amount, fromX = null, fromZ = null) {

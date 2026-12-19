@@ -8,7 +8,12 @@ import {
   reflectVelocity,
   resolveDominoCollisions,
   resolveWallCollision,
+  segmentAabbHit,
+  segmentCircleHit,
+  separateBodies,
 } from '../src/systems/physics.js';
+import { isReachable } from '../src/systems/navigation.js';
+import { consumeFixedSteps } from '../src/core/fixedStep.js';
 import {
   BASE_PLAYER_SPEED,
   MAX_CHAIN_DEPTH,
@@ -2397,5 +2402,223 @@ describe('Mobile touch controls', () => {
     expect(engine.setSuspended(false)).toBe(false);
     expect(resumeCalls).toBe(1);
     expect(engine.ensureContext()).toBe(engine.ctx);
+  });
+
+  it('builds a soft layered rain bed (no harsh high-pass) and tears every node down', () => {
+    const calls = { started: [], stopped: [], filters: [] };
+    const node = (extra = {}) => ({ connect: (target) => target, disconnect: () => {}, ...extra });
+    const engine = new UrbanSoundEngine();
+    engine.ctx = {
+      currentTime: 0,
+      sampleRate: 8000,
+      state: 'running',
+      destination: node(),
+      createGain: () => node({ gain: { value: 1 } }),
+      createBuffer: (channels, len) => ({ getChannelData: () => new Float32Array(len) }),
+      createBufferSource: () =>
+        node({
+          buffer: null,
+          loop: false,
+          start: () => calls.started.push('noise'),
+          stop: () => calls.stopped.push('noise'),
+        }),
+      createBiquadFilter: () => {
+        const f = node({ type: 'lowpass', frequency: { value: 0 }, Q: { value: 1 } });
+        calls.filters.push(f);
+        return f;
+      },
+      createOscillator: () =>
+        node({
+          frequency: { value: 0 },
+          start: () => calls.started.push('lfo'),
+          stop: () => calls.stopped.push('lfo'),
+        }),
+    };
+    engine.suspended = false;
+
+    engine.startAmbience();
+    expect(engine.ambienceNodes).not.toBeNull();
+    expect(engine.ambienceNodes.sources.length).toBe(4);
+    const types = calls.filters.map((f) => f.type);
+    expect(types).toContain('lowpass');
+    expect(types).toContain('bandpass');
+    expect(types).not.toContain('highpass');
+
+    engine.startAmbience(); // already running: no duplicate nodes
+    expect(calls.started.length).toBe(4);
+
+    engine.stopAmbience();
+    expect(engine.ambienceNodes).toBeNull();
+    expect(calls.stopped.length).toBe(4);
+  });
+});
+
+describe('Collision, Timestep, Navigation & Crowd Robustness', () => {
+  it('sweeps a fast projectile through a thin target instead of tunnelling past it', () => {
+    const sim = new GunFuSimulation({ seed: 1 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.projectiles = [];
+    sim.spawnEnemy('walker', { x: 2.5, z: 0 });
+    const walker = sim.enemies[0];
+    const hpBefore = walker.hp;
+    sim.projectiles.push({
+      id: 500,
+      kind: 'bullet',
+      weaponId: 'pistol_9mm',
+      x: 0,
+      z: 0,
+      originX: 0,
+      originZ: 0,
+      vx: 100,
+      vz: 0,
+      damage: 24,
+      penetration: 1,
+      bouncesLeft: 0,
+      staggerMult: 1,
+      radius: 0.16,
+      life: 1,
+      hitIds: new Set(),
+    });
+    // Single step travels 5 units, far past the 0.52-radius walker at x=2.5.
+    sim.projectileSystem.update(0.05);
+    expect(walker.hp).toBeLessThan(hpBefore);
+  });
+
+  it('finds earliest segment-circle and segment-AABB intersections', () => {
+    expect(segmentCircleHit(0, 0, 10, 0, 5, 0, 1)).toBeCloseTo(0.4, 6);
+    expect(segmentCircleHit(0, 0, 10, 0, 5, 5, 1)).toBeNull();
+    expect(segmentCircleHit(5, 0, 10, 0, 5, 0, 1)).toBe(0);
+    const box = segmentAabbHit(0, 0, 10, 0, 4, -1, 6, 1);
+    expect(box.t).toBeCloseTo(0.4, 6);
+    expect(box.nx).toBe(-1);
+    expect(segmentAabbHit(0, 5, 10, 5, 4, -1, 6, 1)).toBeNull();
+    const fromInside = segmentAabbHit(5.8, 0, 10, 0, 4, -1, 6, 1);
+    expect(fromInside.t).toBe(0);
+    expect(fromInside.nx).toBe(1);
+  });
+
+  it('separates overlapping bodies mass-weighted, with bosses barely moving', () => {
+    const mob = { x: 0, z: 0, radius: 0.5, mass: 70 };
+    const mob2 = { x: 0.1, z: 0, radius: 0.5, mass: 70 };
+    separateBodies([mob, mob2]);
+    separateBodies([mob, mob2]);
+    expect(Math.hypot(mob2.x - mob.x, mob2.z - mob.z)).toBeGreaterThan(0.85);
+
+    const boss = { x: 0, z: 0, radius: 1.15, mass: 260 };
+    const walker = { x: 0.3, z: 0, radius: 0.52, mass: 70 };
+    separateBodies([boss, walker]);
+    expect(Math.abs(boss.x)).toBeLessThan(Math.abs(walker.x - 0.3) + 0.001);
+    expect(walker.x).toBeGreaterThan(0.3);
+  });
+
+  it('consumes variable frame time into fixed steps with a bounded remainder', () => {
+    expect(consumeFixedSteps(0, 1 / 30, 1 / 60, 5)).toEqual({ steps: 2, remainder: 0 });
+    expect(consumeFixedSteps(0.01, 0.01, 1 / 60, 5).steps).toBe(1);
+    const hitch = consumeFixedSteps(0, 1, 1 / 60, 5);
+    expect(hitch.steps).toBe(5);
+    expect(hitch.remainder).toBeLessThanOrEqual(1 / 60);
+    expect(consumeFixedSteps(0, 1, 0, 5).steps).toBe(0);
+  });
+
+  it('keeps every seeded fuse walkable from spawn across 40 layouts', () => {
+    const wall = [{ id: 'wall', kind: 'building', x: 0, z: 0, w: 39, d: 2, h: 4 }];
+    expect(isReachable(wall, { x: -10, z: 0 }, { x: 10, z: 0 }, 20)).toBe(false);
+    expect(isReachable(wall, { x: -10, z: -10 }, { x: 10, z: -10 }, 20)).toBe(true);
+
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const sim = new GunFuSimulation();
+      sim.startRun(seed);
+      for (const fuse of sim.fuses) {
+        expect(
+          isReachable(sim.obstacles, { x: 0, z: 0 }, fuse, sim.arenaHalf),
+          `seed ${seed} ${fuse.id} unreachable`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('applies screamer stun with diminishing returns so packs cannot chain-lock', () => {
+    const sim = new GunFuSimulation({ seed: 2 });
+    sim.startRun();
+    expect(sim.applyScreechStun()).toBe(true);
+    expect(sim.player.stunTimer).toBeCloseTo(0.5);
+    sim.player.stunTimer = 0;
+    expect(sim.applyScreechStun()).toBe(false);
+    expect(sim.player.stunTimer).toBeCloseTo(0.15);
+  });
+});
+
+describe('Explainable Multipliers, Extraction Economy & Staged Tips', () => {
+  it('composes movement multipliers in one place and exposes them for the HUD', () => {
+    const sim = new GunFuSimulation({ seed: 5 });
+    sim.startRun();
+    const base = sim.getMoveSpeedMultiplier();
+    expect(base.total).toBeCloseTo(sim.getRank().speedMult, 6);
+
+    sim.player.grabbedBy = 99;
+    const pinned = sim.getMoveSpeedMultiplier();
+    expect(pinned.total).toBeCloseTo(base.total * 0.25, 6);
+    expect(pinned.parts.some((x) => x.label === 'PINNED')).toBe(true);
+
+    const labels = sim.getMultiplierBreakdown().map((m) => m.label);
+    expect(labels).toContain('STYLE');
+    expect(labels).toContain('PINNED');
+  });
+
+  it('explains the final score as style, waves, time and threat', () => {
+    const sim = new GunFuSimulation({ seed: 6, threat: 'menace' });
+    sim.startRun();
+    sim.styleScore = 123.4;
+    sim.pushMult = 1.5;
+    sim.wave = 4;
+    sim.elapsed = 88.7;
+    const bd = sim.getScoreBreakdown();
+    expect(bd.style).toBe(Math.round(123.4 * 1.5));
+    expect(bd.waves).toBe(450);
+    expect(bd.time).toBe(88);
+    expect(bd.threat).toBe(1.5);
+    expect(bd.total).toBe(sim.getRunScore());
+  });
+
+  it('rewards banking with scrap that pushing forfeits', () => {
+    const bankSim = new GunFuSimulation({ seed: 7 });
+    bankSim.startRun();
+    bankSim.offerExtraction(2);
+    expect(bankSim.extractionBonus).toBeNull();
+    expect(bankSim.bankExtraction()).toBe(true);
+    expect(bankSim.state).toBe('VICTORY');
+    expect(bankSim.extractionBonus).toEqual({ scrap: 80, pushMult: 1 });
+    const evs = bankSim.consumeEvents();
+    expect(evs.some((e) => e.type === 'victory' && e.banked === true && e.bonusScrap === 80)).toBe(true);
+
+    const pushSim = new GunFuSimulation({ seed: 8 });
+    pushSim.startRun();
+    pushSim.offerExtraction(3);
+    expect(pushSim.pushExtraction()).toBe(true);
+    expect(pushSim.extractionBonus).toBeNull();
+    expect(pushSim.pushMult).toBe(1.5);
+  });
+
+  it('stages onboarding tips by act after the basic steps, without repeats', () => {
+    const sim = new GunFuSimulation({ seed: 9 });
+    sim.startRun();
+    expect(sim.queueGuideTip('verbs', 'dup')).toBe(false);
+
+    sim.guide.steps = { moved: true, moveDist: 3, shotOrThrow: true, slid: true, cqcShoved: true };
+    sim.update(0.1);
+    expect(sim.guide.tipText).toBeTruthy();
+    const first = sim.guide.tipText;
+    expect(sim.guide.shownTips.length).toBe(1);
+
+    sim.queueGuideTip('second', 'SECOND TIP');
+    sim.guide.tipUntil = 0;
+    sim.update(0.1);
+    expect(sim.guide.tipText).toBe('SECOND TIP');
+    expect(sim.guide.tipText).not.toBe(first);
+
+    sim.state = 'PLAYING';
+    sim.offerExtraction(2);
+    expect(sim.guide.tips.some((t) => t.id === 'extraction')).toBe(true);
   });
 });

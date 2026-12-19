@@ -1,4 +1,5 @@
 import './styles/main.css';
+import { consumeFixedSteps } from './core/fixedStep.js';
 import { GunFuSimulation } from './systems/simulation.js';
 import { GunFuRenderer } from './systems/isoRenderer.js';
 import {
@@ -153,7 +154,11 @@ if (iso) {
     hud.renderRecords(rec);
 
     const earned =
-      sim.kills * 2 + sim.wave * 25 + Math.floor(sim.elapsed / 10) + (won ? 150 : 0);
+      sim.kills * 2 +
+      sim.wave * 25 +
+      Math.floor(sim.elapsed / 10) +
+      (won ? 150 : 0) +
+      (sim.extractionBonus ? sim.extractionBonus.scrap : 0);
     profile.scrap += earned;
     profile.totalScrapEarned = (profile.totalScrapEarned || 0) + earned;
     if (sim.mode === 'survival') {
@@ -1022,6 +1027,9 @@ if (iso) {
   }
 
   let lastNow = performance.now();
+  let simAccumulator = 0;
+  const FIXED_STEP = 1 / 60;
+  const MAX_STEPS_PER_FRAME = 5;
   let lastWakeWanted = false;
 
   let padPrev = {};
@@ -1084,7 +1092,17 @@ if (iso) {
         barricade: sim.player.barricades,
       });
     }
-    sim.update(simDt);
+    simAccumulator += simDt;
+    if (sim.state !== 'PLAYING') simAccumulator = 0;
+    const fixed = consumeFixedSteps(simAccumulator, 0, FIXED_STEP, MAX_STEPS_PER_FRAME);
+    simAccumulator = fixed.remainder;
+    for (let s = 0; s < fixed.steps; s += 1) {
+      sim.update(FIXED_STEP);
+      if (sim.state !== 'PLAYING') {
+        simAccumulator = 0;
+        break;
+      }
+    }
     const shouldWake = sim.state === 'PLAYING';
     if (shouldWake !== lastWakeWanted) {
       lastWakeWanted = shouldWake;

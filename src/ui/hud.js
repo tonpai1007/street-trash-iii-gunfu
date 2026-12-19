@@ -100,6 +100,9 @@ export class GunFuHudController {
       guideStepText: document.getElementById('guideStepText'),
       endTitle: document.getElementById('endTitle'),
       endActLine: document.getElementById('endActLine'),
+      endBonusLine: document.getElementById('endBonusLine'),
+      modifierLine: document.getElementById('modifierLine'),
+      bankBtn: document.getElementById('bankBtn'),
       endCircuitSummary: document.getElementById('endCircuitSummary'),
       statTime: document.getElementById('statTime'),
       statWave: document.getElementById('statWave'),
@@ -605,6 +608,10 @@ export class GunFuHudController {
           this.el.extractionMult,
           `PUSH MULT ×${sim.pendingExtraction.pushMult}`
         );
+        if (this.el.bankBtn) {
+          const banked = Math.round(80 * sim.pendingExtraction.pushMult);
+          this.el.bankBtn.textContent = `EXTRACT // BANK [B] +${banked} SCRAP`;
+        }
       }
     }
     if (this.el.endlessBtn) {
@@ -645,6 +652,15 @@ export class GunFuHudController {
       this.setText('statDominos', this.el.statDominos, String(sim.dominoHits));
       this.setText('statNodes', this.el.statNodes, String(sim.equippedNodes.length));
 
+      const bd = sim.getScoreBreakdown();
+      const bank = sim.extractionBonus;
+      this.setText(
+        'endBonus',
+        this.el.endBonusLine,
+        `${bank ? `BANKED +${bank.scrap} SCRAP (PUSH ×${bank.pushMult}) · ` : ''}` +
+          `FINAL SCORE ${bd.total} = (STYLE ${bd.style} + WAVES ${bd.waves} + TIME ${bd.time}) × ${bd.threat}`
+      );
+
       const hasNodes = sim.equippedNodes.length > 0;
       this.el.endCircuitSummary.classList.toggle('hidden', !hasNodes);
       if (hasNodes && this.cache.endNodes !== sim.equippedNodes.length) {
@@ -659,6 +675,14 @@ export class GunFuHudController {
     if (!showHud) {
       this.el.lowHpVignette.classList.add('hidden');
       return;
+    }
+
+    if (isPaused) {
+      const mods = sim
+        .getMultiplierBreakdown()
+        .map((m) => `${m.label} ${m.text}`)
+        .join(' · ');
+      this.setText('modifiers', this.el.modifierLine, mods);
     }
 
     const p = sim.player;
@@ -897,6 +921,8 @@ export class GunFuHudController {
         nextStep = this.touchMode
           ? 'NEXT: TAP CQC TO SHOVE INTO WALL'
           : 'NEXT: CQC SHOVE [RMB / Q] INTO WALL';
+      } else if (sim.guide.tipText) {
+        nextStep = sim.guide.tipText;
       }
       this.setText('guideStep', this.el.guideStepText, nextStep);
     }

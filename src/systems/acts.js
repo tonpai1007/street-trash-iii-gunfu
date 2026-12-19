@@ -222,5 +222,7 @@ export class ActProgression {
       text: this.sim.altObjective ? 'ACT 3: HUNT THE APEX' : 'ACT 3: ROOFTOP HOLDOUT (60s)',
       color: '#facc15',
     });
+    this.sim.queueGuideTip('rooftop', 'ROOFTOP: DODGE WIND-UPS TO EARN WITCH TIME');
+    this.sim.queueGuideTip('barricade', 'BARRICADES SEAL CORRIDORS - YOU CAN SHOOT OVER THEM');
   }
 }

@@ -593,23 +593,49 @@ export class UrbanSoundEngine {
     gain.gain.value = this.muted ? 0 : AMBIENCE_GAIN;
     gain.connect(ctx.destination);
 
-    // Steady rain hiss from a looping noise buffer.
-    const len = Math.floor(ctx.sampleRate * 2);
+    // Layered rain bed: low rumble body, soft band-passed hiss, faint shimmer.
+    // Smoothed noise + gentle filters read as rain instead of harsh static.
+    const len = Math.floor(ctx.sampleRate * 3);
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i += 1) data[i] = Math.random() * 2 - 1;
-    const noise = ctx.createBufferSource();
-    noise.buffer = buf;
-    noise.loop = true;
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 850;
-    const ng = ctx.createGain();
-    ng.gain.value = 0.55;
-    noise.connect(hp).connect(ng).connect(gain);
-    noise.start();
+    let last = 0;
+    for (let i = 0; i < len; i += 1) {
+      const white = Math.random() * 2 - 1;
+      last = last * 0.55 + white * 0.45;
+      data[i] = last;
+    }
 
-    this.ambienceNodes = { gain, noise };
+    const layer = (filterType, frequency, q, level) => {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = filterType;
+      filter.frequency.value = frequency;
+      filter.Q.value = q;
+      const layerGain = ctx.createGain();
+      layerGain.gain.value = level;
+      src.connect(filter).connect(layerGain).connect(gain);
+      src.start();
+      return { src, gain: layerGain };
+    };
+
+    const rumble = layer('lowpass', 380, 0.5, 0.3);
+    const hiss = layer('bandpass', 2400, 0.45, 0.05);
+    const shimmer = layer('bandpass', 5200, 0.7, 0.018);
+
+    // Slow gust modulation so the bed breathes instead of sitting static.
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.07;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.02;
+    lfo.connect(lfoGain).connect(hiss.gain.gain);
+    lfo.start();
+
+    this.ambienceNodes = {
+      gain,
+      sources: [rumble.src, hiss.src, shimmer.src, lfo],
+    };
     this.ambienceTimer = setTimeout(() => this.playDistantSiren(), 5000);
   }
 
@@ -646,7 +672,13 @@ export class UrbanSoundEngine {
     if (this.ambienceTimer) clearTimeout(this.ambienceTimer);
     this.ambienceTimer = null;
     if (this.ambienceNodes) {
-      this.ambienceNodes.noise.stop();
+      for (const src of this.ambienceNodes.sources || []) {
+        try {
+          src.stop();
+        } catch {
+          // already stopped
+        }
+      }
       this.ambienceNodes.gain.disconnect();
       this.ambienceNodes = null;
     }

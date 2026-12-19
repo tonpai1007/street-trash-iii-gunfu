@@ -229,3 +229,121 @@ export function reflectVelocity(vx, vz, nx, nz) {
     vz: vz - 2 * dot * nz,
   };
 }
+
+/**
+ * Earliest intersection of a swept circle along segment (x0,z0)->(x1,z1)
+ * with a static circle (cx,cz,r). Returns parameter t in [0,1] or null.
+ * Used for continuous (non-tunnelling) projectile-vs-body collision.
+ */
+export function segmentCircleHit(x0, z0, x1, z1, cx, cz, r) {
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  const fx = x0 - cx;
+  const fz = z0 - cz;
+  const a = dx * dx + dz * dz;
+  const c = fx * fx + fz * fz - r * r;
+  if (c <= 0) return 0; // starts inside
+  if (a < 1e-12) return null;
+  const b = 2 * (fx * dx + fz * dz);
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return null;
+  const t = (-b - Math.sqrt(disc)) / (2 * a);
+  return t >= 0 && t <= 1 ? t : null;
+}
+
+/**
+ * Earliest intersection of segment (x0,z0)->(x1,z1) with an axis-aligned box.
+ * Returns { t, nx, nz } with the outward face normal, or null.
+ * If the segment starts inside the box, t=0 and the normal is the nearest face.
+ */
+export function segmentAabbHit(x0, z0, x1, z1, minX, minZ, maxX, maxZ) {
+  if (x0 >= minX && x0 <= maxX && z0 >= minZ && z0 <= maxZ) {
+    const penX = Math.min(x0 - minX, maxX - x0);
+    const penZ = Math.min(z0 - minZ, maxZ - z0);
+    if (penX < penZ) {
+      return { t: 0, nx: x0 - minX < maxX - x0 ? -1 : 1, nz: 0 };
+    }
+    return { t: 0, nx: 0, nz: z0 - minZ < maxZ - z0 ? -1 : 1 };
+  }
+
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  let tmin = 0;
+  let tmax = 1;
+  let nx = 0;
+  let nz = 0;
+
+  if (Math.abs(dx) < 1e-12) {
+    if (x0 < minX || x0 > maxX) return null;
+  } else {
+    let t1 = (minX - x0) / dx;
+    let t2 = (maxX - x0) / dx;
+    let n1 = -1;
+    let n2 = 1;
+    if (t1 > t2) {
+      [t1, t2] = [t2, t1];
+      [n1, n2] = [n2, n1];
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      nx = n1;
+      nz = 0;
+    }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+
+  if (Math.abs(dz) < 1e-12) {
+    if (z0 < minZ || z0 > maxZ) return null;
+  } else {
+    let t1 = (minZ - z0) / dz;
+    let t2 = (maxZ - z0) / dz;
+    let n1 = -1;
+    let n2 = 1;
+    if (t1 > t2) {
+      [t1, t2] = [t2, t1];
+      [n1, n2] = [n2, n1];
+    }
+    if (t1 > tmin) {
+      tmin = t1;
+      nx = 0;
+      nz = n1;
+    }
+    if (t2 < tmax) tmax = t2;
+    if (tmin > tmax) return null;
+  }
+
+  return { t: tmin, nx, nz };
+}
+
+/**
+ * Positional separation so bodies never stack on the same point.
+ * Mass-weighted (heavy bodies barely move), skips grabbed bodies,
+ * and never pushes more than maxPush per pair per call.
+ */
+export function separateBodies(bodies, maxPush = 0.5) {
+  for (let i = 0; i < bodies.length; i += 1) {
+    const a = bodies[i];
+    if (!a || a.grabbed) continue;
+    for (let j = i + 1; j < bodies.length; j += 1) {
+      const b = bodies[j];
+      if (!b || b.grabbed) continue;
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const minSep = ((a.radius || 0.5) + (b.radius || 0.5)) * 0.92;
+      const dSq = dx * dx + dz * dz;
+      if (dSq >= minSep * minSep || dSq < 1e-9) continue;
+      const d = Math.sqrt(dSq);
+      const overlap = Math.min(minSep - d, maxPush);
+      const wa = 1 / Math.max(1, a.mass || 70);
+      const wb = 1 / Math.max(1, b.mass || 70);
+      const total = wa + wb;
+      const nx = dx / d;
+      const nz = dz / d;
+      a.x -= nx * overlap * (wa / total);
+      a.z -= nz * overlap * (wa / total);
+      b.x += nx * overlap * (wb / total);
+      b.z += nz * overlap * (wb / total);
+    }
+  }
+}

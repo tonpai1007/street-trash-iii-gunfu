@@ -3,6 +3,7 @@ import {
   integrateBody,
   resolveDominoCollisions,
   resolveWallCollision,
+  separateBodies,
 } from './physics.js';
 
 /** Enemy spawning, AI movement/attacks, wall-slams, dominoes, and damage routing. */
@@ -291,7 +292,7 @@ export class EnemySystem {
               this.sim.emit('screech', { x: e.x, z: e.z });
               this.sim.emit('callout', { x: e.x, z: e.z, text: 'SCREAMER!', color: '#f87171' });
               if (!alarmTarget && Math.hypot(p.x - e.x, p.z - e.z) <= 9) {
-                p.stunTimer = Math.max(p.stunTimer || 0, 0.55);
+                this.sim.applyScreechStun();
                 this.sim.damagePlayer(6, e.x, e.z);
               }
             }
@@ -375,6 +376,8 @@ export class EnemySystem {
       this.damage(b, dmg, true);
       if (b.hp <= 0) this.sim.triggerCircuit('ON_DOMINO_KILL', { enemy: b });
     });
+
+    separateBodies(this.sim.enemies);
   }
 
   damage(enemy, rawDamage, bypassArmor = false, hitFromPos = null) {

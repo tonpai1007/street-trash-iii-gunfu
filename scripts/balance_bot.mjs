@@ -16,7 +16,7 @@ import { createRng } from '../src/core/rng.js';
 import { computeTtkTable } from '../src/systems/weapons.js';
 
 function parseArgs(argv) {
-  const opts = { seeds: 3, max: 180, seedBase: 1000, mode: 'campaign', weapons: ['pistol_9mm', 'breacher_12g', 'pdw_9', 'rifle_308'], json: null };
+  const opts = { seeds: 3, max: 180, seedBase: 1000, mode: 'campaign', skill: 1, weapons: ['pistol_9mm', 'breacher_12g', 'pdw_9', 'rifle_308'], json: null };
   for (const arg of argv) {
     const m = arg.match(/^--([\w-]+)=(.*)$/);
     if (!m) continue;
@@ -26,6 +26,7 @@ function parseArgs(argv) {
     else if (key === 'seed-base') opts.seedBase = parseInt(val, 10) || 1000;
     else if (key === 'weapons') opts.weapons = val.split(',').map((s) => s.trim()).filter(Boolean);
     else if (key === 'mode') opts.mode = val === 'survival' ? 'survival' : 'campaign';
+    else if (key === 'skill') opts.skill = Math.max(0, Math.min(1, parseFloat(val) || 0));
     else if (key === 'json') opts.json = val;
   }
   return opts;
@@ -48,6 +49,11 @@ function botStep(sim, bot, dt) {
     }
     return;
   }
+  if (sim.state === 'EXTRACTION') {
+    // Push on: the bot measures how far a run gets, not banking.
+    sim.pushExtraction();
+    return;
+  }
   if (sim.state !== 'PLAYING') return;
 
   const p = sim.player;
@@ -62,7 +68,15 @@ function botStep(sim, bot, dt) {
   }
   const obj = sim.getPrimaryObjectiveTarget();
 
-  if (near) sim.setCursor(near.x, near.z);
+  // Skill degradation: aim updates on a reaction clock with positional error.
+  bot.reactionT = (bot.reactionT || 0) - dt;
+  if (bot.reactionT <= 0) {
+    bot.reactionT = 0.05 + (1 - bot.skill) * 0.35;
+    const err = (1 - bot.skill) * 4;
+    bot.aimErrX = (bot.rng() - 0.5) * 2 * err;
+    bot.aimErrZ = (bot.rng() - 0.5) * 2 * err;
+  }
+  if (near) sim.setCursor(near.x + (bot.aimErrX || 0), near.z + (bot.aimErrZ || 0));
   else if (obj) sim.setCursor(obj.x, obj.z);
 
   let dx = 0;
@@ -115,11 +129,20 @@ function botStep(sim, bot, dt) {
   sim.setFiringHeld(Boolean(near) && nd <= range && p.reloadTimer <= 0);
 }
 
-function runBot(weaponId, seed, maxSeconds, mode = 'campaign') {
+function runBot(weaponId, seed, maxSeconds, mode = 'campaign', skill = 1) {
   const sim = new GunFuSimulation();
   sim.startRun(seed, mode);
   sim.selectWeapon(weaponId);
-  const bot = { rng: createRng((seed ^ 0x9e3779b9) >>> 0), strafeDir: 1, strafeT: 0, shieldHeld: 0 };
+  const bot = {
+    rng: createRng((seed ^ 0x9e3779b9) >>> 0),
+    strafeDir: 1,
+    strafeT: 0,
+    shieldHeld: 0,
+    skill: Math.max(0, Math.min(1, skill)),
+    reactionT: 0,
+    aimErrX: 0,
+    aimErrZ: 0,
+  };
   const dt = 1 / 60;
   const maxSteps = Math.round(maxSeconds / dt);
   let shots = 0;
@@ -217,12 +240,12 @@ function main() {
   const opts = parseArgs(process.argv.slice(2));
   const results = [];
   let runIdx = 0;
-  console.log(`Balance bot: mode=${opts.mode} weapons=[${opts.weapons.join(', ')}] seeds/run=${opts.seeds} max=${opts.max}s seedBase=${opts.seedBase}`);
+  console.log(`Balance bot: mode=${opts.mode} skill=${opts.skill} weapons=[${opts.weapons.join(', ')}] seeds/run=${opts.seeds} max=${opts.max}s seedBase=${opts.seedBase}`);
   for (const weapon of opts.weapons) {
     for (let i = 0; i < opts.seeds; i += 1) {
       const seed = opts.seedBase + runIdx;
       runIdx += 1;
-      const r = runBot(weapon, seed, opts.max, opts.mode);
+      const r = runBot(weapon, seed, opts.max, opts.mode, opts.skill);
       results.push(r);
       console.log(
         `  ${r.weapon.padEnd(12)} seed=${String(r.seed).padEnd(12)} ${r.outcome.padEnd(8)} t=${String(r.time).padStart(6)}s wave=${String(r.wave).padStart(2)} act=${r.act} kills=${String(r.kills).padStart(3)} shots=${String(r.shots).padStart(4)} hits/shot=${r.hitsPerShot} hp=${r.hp}${r.fallbackAt !== null ? ` fallback@${r.fallbackAt}s` : ''}`,
