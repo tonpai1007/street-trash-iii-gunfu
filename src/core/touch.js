@@ -174,7 +174,6 @@ export const PRIMARY_BUTTONS = [
 export const EXTRA_BUTTONS = [
   { action: 'focus', label: 'FOCUS', aria: 'Focus burst' },
   { action: 'barricade', label: 'WALL', aria: 'Place barricade' },
-  { action: 'swap', label: 'SWAP', aria: 'Cycle firearm' },
   { action: 'bottle', label: 'MOLOTOV', aria: 'Throw molotov firebomb' },
 ];
 

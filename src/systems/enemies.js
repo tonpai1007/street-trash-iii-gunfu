@@ -75,6 +75,7 @@ export class EnemySystem {
       bossCharging: false,
       slamCooldown: 5.0,
       slamTelegraph: 0,
+      phase: 1,
       screechCooldown: 2.0 + this.sim.rng() * 2,
       screechTimer: 0,
       spitCooldown: 2.0 + this.sim.rng() * 2,
@@ -221,6 +222,15 @@ export class EnemySystem {
       if (e.staggerTimer <= 0) {
         if (e.type === 'lunger' || e.type === 'boss') {
           if (e.type === 'boss') {
+            if (e.phase === 1 && e.hp <= e.maxHp * 0.5) {
+              e.phase = 2;
+              e.speed *= 1.15;
+              e.slamCooldown = Math.min(e.slamCooldown, 1.5);
+              e.lungeCooldown = Math.min(e.lungeCooldown, 1.0);
+              this.sim.emit('callout', { x: e.x, z: e.z, text: 'APEX ENRAGED!', color: '#ef4444' });
+              this.sim.emit('feel', { tier: 'large' });
+              for (let k = 0; k < 2; k += 1) this.spawn('walker');
+            }
             e.slamCooldown = Math.max(0, e.slamCooldown - dt);
             if (e.bossCharging && Math.hypot(e.vx, e.vz) < 6.0) {
               e.bossCharging = false;
@@ -230,7 +240,7 @@ export class EnemySystem {
           if (e.type === 'boss' && e.slamTelegraph > 0) {
             e.slamTelegraph -= dt;
             if (e.slamTelegraph <= 0) {
-              e.slamCooldown = 6.0;
+              e.slamCooldown = e.phase === 2 ? 4.0 : 6.0;
               this.sim.applyExplosion(e.x, e.z, {
                 radius: 5.0,
                 maxDamage: 0,
@@ -245,7 +255,7 @@ export class EnemySystem {
               const mult = e.type === 'boss' ? 15.0 : 13.0;
               applyImpulse(e, e.lungeDirX, e.lungeDirZ, e.mass * mult);
               if (e.type === 'boss') e.bossCharging = true;
-              e.lungeCooldown = e.type === 'boss' ? 4.0 : 3.2;
+              e.lungeCooldown = e.type === 'boss' ? (e.phase === 2 ? 2.8 : 4.0) : 3.2;
             }
           } else if (
             e.type === 'boss' &&

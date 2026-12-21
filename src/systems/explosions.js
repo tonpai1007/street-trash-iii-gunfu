@@ -110,16 +110,20 @@ export function updateFireZones(sim, dt) {
 function tickFireZone(sim, zone) {
   const damage = zone.damage ?? 9;
   const impulse = zone.impulse ?? 140;
+  let burned = false;
   for (const e of [...sim.enemies]) {
     const dx = e.x - zone.x;
     const dz = e.z - zone.z;
     if (Math.hypot(dx, dz) <= zone.radius) {
       applyImpulse(e, dx || 1, dz, impulse);
       sim.damageEnemy(e, damage, true);
+      burned = true;
     }
   }
   const p = sim.player;
   if (Math.hypot(p.x - zone.x, p.z - zone.z) <= zone.radius && p.invulnTimer <= 0) {
     sim.damagePlayer(zone.playerDamage ?? 8, zone.x, zone.z);
+    burned = true;
   }
+  if (burned) sim.emit('fireTick', { x: zone.x, z: zone.z });
 }

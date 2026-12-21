@@ -14,4 +14,15 @@ export default defineConfig({
     host: true,
     allowedHosts: TUNNEL_HOSTS,
   },
+  build: {
+    // three.js dominates the bundle: keep it in one long-lived vendor chunk so
+    // game-code deploys do not invalidate it and it downloads in parallel.
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three'],
+        },
+      },
+    },
+  },
 });

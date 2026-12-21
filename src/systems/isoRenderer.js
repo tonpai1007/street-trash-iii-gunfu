@@ -24,6 +24,7 @@ export class GunFuRenderer {
       powerPreference: 'high-performance',
     });
     this.pixelRatioCap = 1.5;
+    this.renderScale = 1;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelRatioCap));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -89,11 +90,36 @@ export class GunFuRenderer {
     }
   }
 
+  applyPixelRatio() {
+    const dpr = Math.min(window.devicePixelRatio || 1, this.pixelRatioCap);
+    this.renderer.setPixelRatio(Math.max(0.5, dpr * this.renderScale));
+    this.resize();
+  }
+
   setResolutionMode(eco) {
     this.pixelRatioCap = eco ? 1.0 : 1.5;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.pixelRatioCap));
-    this.resize();
+    this.setShadowQuality(eco ? 'low' : 'high');
+    this.applyPixelRatio();
     return Boolean(eco);
+  }
+
+  /** Adaptive quality (see src/core/perf.js) multiplies the user's DPR cap. */
+  setRenderScale(scale) {
+    const next = Math.min(1, Math.max(0.5, scale));
+    if (Math.abs(next - this.renderScale) < 0.001) return this.renderScale;
+    this.renderScale = next;
+    this.applyPixelRatio();
+    return this.renderScale;
+  }
+
+  setShadowQuality(level) {
+    const size = level === 'low' ? 512 : 1024;
+    if (this.dirLight.shadow.mapSize.x === size) return;
+    this.dirLight.shadow.mapSize.set(size, size);
+    if (this.dirLight.shadow.map) {
+      this.dirLight.shadow.map.dispose();
+      this.dirLight.shadow.map = null;
+    }
   }
 
   /** Striped telegraph texture: shape cue, not just color. */
@@ -430,10 +456,6 @@ export class GunFuRenderer {
     }
 
     // Obstacles (Buildings, Cars, or Rooftop HVACs)
-    const buildingMat = new THREE.MeshStandardMaterial({ color: 0x3a465c, roughness: 0.85 });
-    const hvacMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.5 });
-    const roofTrimMat = new THREE.MeshBasicMaterial({ color: 0x8593ad });
-
     for (const obs of obstacles) {
       if (obs.kind === 'building' || obs.kind === 'hvac' || obs.kind === 'barricade') {
         const isBarricade = obs.kind === 'barricade';
@@ -578,6 +600,7 @@ export class GunFuRenderer {
     this.playerSprite = this.spriteFactory.createSprite(pCfg.url, pCfg.h, {
       centerY: 0.04,
       frames: pCfg.frames,
+      fallbackUrl: pCfg.fallback,
     });
     this.playerGroup.add(this.playerSprite);
 
@@ -793,7 +816,9 @@ export class GunFuRenderer {
 
   syncCarAlarms(alarms, elapsed) {
     let activeAlarm = null;
+    const seenIds = new Set();
     for (const alarm of alarms) {
+      seenIds.add(alarm.id);
       let ring = this.alarmMeshes.get(alarm.id);
       if (!ring) {
         ring = new THREE.Mesh(
@@ -806,15 +831,22 @@ export class GunFuRenderer {
           })
         );
         ring.rotation.x = -Math.PI / 2;
-        ring.position.set(alarm.x, 0.06, alarm.z);
         this.scene.add(ring);
         this.alarmMeshes.set(alarm.id, ring);
       }
+      ring.position.set(alarm.x, 0.06, alarm.z);
       ring.visible = alarm.alarmTimer > 0;
       if (alarm.alarmTimer > 0) {
         activeAlarm = alarm;
         const pulse = 2.4 + Math.sin(elapsed * 16) * 0.6;
         ring.scale.set(pulse, pulse, 1);
+      }
+    }
+    for (const [id, ring] of this.alarmMeshes.entries()) {
+      if (!seenIds.has(id)) {
+        this.scene.remove(ring);
+        ring.material.dispose();
+        this.alarmMeshes.delete(id);
       }
     }
 
@@ -879,6 +911,7 @@ export class GunFuRenderer {
         const sprite = this.spriteFactory.createSprite(cfg.url, cfg.h, {
           centerY: 0.04,
           frames: cfg.frames,
+          fallbackUrl: cfg.fallback,
         });
         sprite.name = 'enemySprite';
         group.add(sprite);
@@ -908,6 +941,8 @@ export class GunFuRenderer {
           sprite.material.color.setHex(0xfde68a);
         } else if (e.staggerTimer > 0) {
           sprite.material.color.setHex(0x38bdf8);
+        } else if (e.phase === 2) {
+          sprite.material.color.setHex(0xffb4a2);
         } else if (e.elite) {
           sprite.material.color.setHex(0xfbbf24);
         } else {
@@ -1000,19 +1035,21 @@ export class GunFuRenderer {
             color:
               item.kind === 'bottle'
                 ? 0xf59e0b
-                : item.kind === 'medkit'
-                  ? 0xf87171
-                  : item.kind === 'melee'
-                    ? 0xf97316
-                    : item.kind === 'ammo'
-                      ? 0xeab308
-                      : item.kind === 'bandage'
-                        ? 0xf8fafc
-                        : item.kind === 'painkillers'
-                          ? 0x60a5fa
-                          : item.kind === 'adrenaline'
-                            ? 0xfacc15
-                            : 0x4ade80,
+                : item.kind === 'weapon'
+                  ? 0x22d3ee
+                  : item.kind === 'medkit'
+                    ? 0xf87171
+                    : item.kind === 'melee'
+                      ? 0xf97316
+                      : item.kind === 'ammo'
+                        ? 0xeab308
+                        : item.kind === 'bandage'
+                          ? 0xf8fafc
+                          : item.kind === 'painkillers'
+                            ? 0x60a5fa
+                            : item.kind === 'adrenaline'
+                              ? 0xfacc15
+                              : 0x4ade80,
           })
         );
         this.scene.add(mesh);
@@ -1138,7 +1175,7 @@ export class GunFuRenderer {
       if (boss && boss.slamTelegraph > 0) {
         this.bossSlamRing.visible = true;
         this.bossSlamRing.position.set(boss.x, 0.05, boss.z);
-        const s = 0.35 + (1 - boss.slamTelegraph / 0.85) * 0.65;
+        const s = 0.35 + (1 - boss.slamTelegraph / 1.1) * 0.65;
         this.bossSlamRing.scale.set(s, s, 1);
       } else {
         this.bossSlamRing.visible = false;

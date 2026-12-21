@@ -9,6 +9,7 @@ import {
   proximityVolume,
 } from './core/audio.js';
 import { FeelController } from './core/feel.js';
+import { createAdaptiveQuality } from './core/perf.js';
 import { gamepadToKeys, readGamepad } from './core/gamepad.js';
 import { BIND_LABELS, assignBind, codeToActionMap, sanitizeBinds } from './core/binds.js';
 import { SPECIALISTS } from './core/specialists.js';
@@ -74,6 +75,7 @@ try {
 }
 
 if (iso) {
+  if (import.meta.env.DEV) window.__gunfu = { sim, iso, hud, audio, feel };
   const toggleAimBtn = document.getElementById('toggleAimBtn');
   const toggleShakeBtn = document.getElementById('toggleShakeBtn');
   const toggleAudioBtn = document.getElementById('toggleAudioBtn');
@@ -88,7 +90,6 @@ if (iso) {
     refreshAimLabels();
   }
   const weaponBtns = Array.from(document.querySelectorAll('.weapon-btn[data-weapon]'));
-  const hudWeaponSlots = Array.from(document.querySelectorAll('.hud-weapon-slot'));
   const weaponOrder = ['pistol_9mm', 'breacher_12g', 'pdw_9', 'rifle_308', 'revolver_357'];
   const modeBtns = Array.from(document.querySelectorAll('#modeSelectRow .weapon-btn'));
   let selectedMode = 'campaign';
@@ -310,14 +311,6 @@ if (iso) {
     });
   }
 
-  for (const slotBtn of hudWeaponSlots) {
-    slotBtn.addEventListener('click', () => {
-      if (sim.state === 'PLAYING') {
-        applyWeaponSelection(slotBtn.dataset.weapon, true);
-      }
-    });
-  }
-
   const SAVE_KEY = 'street_trash_iii_save_v1';
   const TUTORIAL_KEY = 'street_trash_iii_tutorial_v1';
   function tutorialSeen() {
@@ -371,6 +364,8 @@ if (iso) {
     recordSaved = false;
     feel.reset();
     hud.clearCallouts();
+    hud.lastPauseCircuitLen = -1;
+    hud.cache.endNodes = -1;
     sim.threatLevel = threat;
     sim.setSpecialist(selectedSpecialist);
     sim.startRun(pendingSeed, selectedMode);
@@ -379,8 +374,10 @@ if (iso) {
     const boosts = profile.boosts || {};
     if (boosts.hp || boosts.ammo || boosts.bottle) {
       if (boosts.hp) {
-        sim.player.maxHp += 25 * boosts.hp;
-        sim.player.hp += 25 * boosts.hp;
+        const bonusHp = 25 * boosts.hp;
+        sim.runBonusHp = (sim.runBonusHp || 0) + bonusHp;
+        sim.player.maxHp += bonusHp;
+        sim.player.hp += bonusHp;
       }
       if (boosts.ammo) {
         sim.player.reserves.pistol_9mm =
@@ -446,6 +443,8 @@ if (iso) {
     recordSaved = false;
     feel.reset();
     hud.clearCallouts();
+    hud.lastPauseCircuitLen = -1;
+    hud.cache.endNodes = -1;
     iso.rebuildArena(sim.obstacles, sim.oilSlicks, sim.arenaHalf, sim.act === 3, sim.roomIndex);
     hud.sync(sim);
   });
@@ -649,7 +648,6 @@ if (iso) {
         else if (action === 'bottle') sim.throwBottle();
         else if (action === 'focus') sim.triggerFocus();
         else if (action === 'barricade') sim.placeBarricade();
-        else if (action === 'swap') cycleWeapon(1);
       },
       onRelease: (action) => {
         if (action === 'cqc') sim.releaseHumanShield();
@@ -848,13 +846,7 @@ if (iso) {
 
     if (sim.state === 'PLAYING') {
       const action = codeToAction[e.code];
-      if (
-        (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4' || e.code === 'Digit5') &&
-        !e.repeat
-      ) {
-        const idx = Number(e.code.slice(-1)) - 1;
-        if (weaponOrder[idx]) applyWeaponSelection(weaponOrder[idx], true);
-      } else if (action === 'slide') {
+      if (action === 'slide') {
         e.preventDefault();
         sim.triggerSlide();
       } else if (action === 'cqc' && !e.repeat) {
@@ -921,6 +913,9 @@ if (iso) {
         iso.spawnImpact(ev.x, ev.z, 0xfb923c, 8);
       }
       else if (ev.type === 'acidSpit') audio.playMagThrow();
+      else if (ev.type === 'ricochet') audio.playRicochet();
+      else if (ev.type === 'domino') audio.playDomino();
+      else if (ev.type === 'fireTick') audio.playFireTick();
       else if (ev.type === 'screech')
         audio.playCarAlarm(panForOffset(ev.x - sim.player.x, ev.z - sim.player.z));
       else if (ev.type === 'slide') {
@@ -1031,14 +1026,12 @@ if (iso) {
   const FIXED_STEP = 1 / 60;
   const MAX_STEPS_PER_FRAME = 5;
   let lastWakeWanted = false;
+  // Dynamic resolution: drop render scale when sustained frame times are slow,
+  // restore it when the device has headroom again.
+  const adaptiveQuality = createAdaptiveQuality();
 
   let padPrev = {};
   let groanTimer = 1.5;
-  function cycleWeapon(dir) {
-    const idx = weaponOrder.indexOf(sim.player.weaponId);
-    const next = weaponOrder[(idx + dir + weaponOrder.length) % weaponOrder.length];
-    applyWeaponSelection(next, true);
-  }
 
   function pollGamepad() {
     if (!navigator.getGamepads) return;
@@ -1065,8 +1058,6 @@ if (iso) {
     if (edge('reload')) sim.reloadOrThrowMag();
     if (edge('bottle')) sim.throwBottle();
     if (edge('pause')) handleTogglePause();
-    if (edge('nextWeapon')) cycleWeapon(1);
-    if (edge('prevWeapon')) cycleWeapon(-1);
     if (edge('focus')) sim.triggerFocus();
     if (edge('switch')) sim.switchSpecialist();
 
@@ -1083,6 +1074,9 @@ if (iso) {
     lastNow = now;
     const feelState = feel.update(realDt);
     const simDt = realDt * feelState.timeScale;
+
+    const nextRenderScale = adaptiveQuality.sample(realDt);
+    if (nextRenderScale !== null && iso) iso.setRenderScale(nextRenderScale);
 
     pollGamepad();
     if (touchControls) {

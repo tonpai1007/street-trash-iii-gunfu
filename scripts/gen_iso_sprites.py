@@ -50,8 +50,8 @@ CHARACTERS = {
 DIRECTIONS = [
     ("SE", {"mirror": False, "sx": 0.82, "lean": +7.0, "shade": 1.00}),
     ("SW", {"mirror": True, "sx": 1.00, "lean": -8.0, "shade": 1.00}),
-    ("NW", {"mirror": True, "sx": 0.82, "lean": -7.0, "shade": 0.66}),
-    ("NE", {"mirror": False, "sx": 0.82, "lean": +7.0, "shade": 0.66}),
+    ("NW", {"mirror": True, "sx": 0.82, "lean": -7.0, "shade": 0.82}),
+    ("NE", {"mirror": False, "sx": 0.82, "lean": +7.0, "shade": 0.82}),
 ]
 
 

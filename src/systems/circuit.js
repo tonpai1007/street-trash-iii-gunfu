@@ -217,6 +217,15 @@ export function createCircuitCompiler(rng = Math.random) {
     getUsedCount() {
       return usedSignatures.size;
     },
+    getUsedSignatures() {
+      return [...usedSignatures];
+    },
+    setUsedSignatures(signatures = []) {
+      usedSignatures.clear();
+      for (const sig of signatures) {
+        if (typeof sig === 'string' && sig.length > 0) usedSignatures.add(sig);
+      }
+    },
     draftThree(equippedNodes = []) {
       const cards = [];
       for (let i = 0; i < 3; i += 1) {

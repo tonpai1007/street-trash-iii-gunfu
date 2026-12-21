@@ -17,16 +17,17 @@ export class ProjectileSystem {
     this.sim = sim;
   }
 
-  update(dt) {
+  update(dt, enemyDt = dt) {
     for (let i = this.sim.projectiles.length - 1; i >= 0; i -= 1) {
       const proj = this.sim.projectiles[i];
       if (!proj) continue;
       if (!proj.hitIds) proj.hitIds = new Set();
-      proj.life -= dt;
+      const stepDt = proj.kind === 'acid' ? enemyDt : dt;
+      proj.life -= stepDt;
       const x0 = proj.x;
       const z0 = proj.z;
-      const x1 = x0 + proj.vx * dt;
-      const z1 = z0 + proj.vz * dt;
+      const x1 = x0 + proj.vx * stepDt;
+      const z1 = z0 + proj.vz * stepDt;
 
       if (proj.life <= 0) {
         if (proj.kind === 'bottle') this.sim.landBottle(x1, z1);

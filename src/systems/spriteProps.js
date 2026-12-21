@@ -64,16 +64,21 @@ export const SPRITE_PROPS = {
     { url: `${PROP_BASE}/Industrial_Junk/stack_rusty_oil_drums_2x.png`, x: 12.8, z: -12.8, h: 1.7, flipX: false },
   ],
   characters: {
-    player: { url: assetUrl('sprites/iso/operator.png'), h: 1.95, frames: 4 },
+    player: {
+      url: assetUrl('sprites/iso/operator.png'),
+      fallback: assetUrl('sprites/player/operator.png'),
+      h: 1.95,
+      frames: 4,
+    },
     enemies: {
-      walker: { url: assetUrl('sprites/iso/walker.png'), h: 1.85, frames: 4 },
-      sprinter: { url: assetUrl('sprites/iso/sprinter.png'), h: 1.8, frames: 4 },
-      bruiser: { url: assetUrl('sprites/iso/bruiser.png'), h: 2.35, frames: 4 },
-      lunger: { url: assetUrl('sprites/iso/lunger.png'), h: 1.75, frames: 4 },
-      volatile: { url: assetUrl('sprites/iso/volatile.png'), h: 1.95, frames: 4 },
-      screamer: { url: assetUrl('sprites/iso/screamer.png'), h: 1.85, frames: 4 },
-      crawler: { url: assetUrl('sprites/iso/crawler.png'), h: 1.15, frames: 4 },
-      boss: { url: assetUrl('sprites/iso/boss.png'), h: 3.1, frames: 4 },
+      walker: { url: assetUrl('sprites/iso/walker.png'), fallback: assetUrl('sprites/enemies/walker.png'), h: 1.85, frames: 4 },
+      sprinter: { url: assetUrl('sprites/iso/sprinter.png'), fallback: assetUrl('sprites/enemies/sprinter.png'), h: 1.8, frames: 4 },
+      bruiser: { url: assetUrl('sprites/iso/bruiser.png'), fallback: assetUrl('sprites/enemies/bruiser.png'), h: 2.35, frames: 4 },
+      lunger: { url: assetUrl('sprites/iso/lunger.png'), fallback: assetUrl('sprites/enemies/lunger.png'), h: 1.75, frames: 4 },
+      volatile: { url: assetUrl('sprites/iso/volatile.png'), fallback: assetUrl('sprites/enemies/volatile.png'), h: 1.95, frames: 4 },
+      screamer: { url: assetUrl('sprites/iso/screamer.png'), fallback: assetUrl('sprites/enemies/walker.png'), h: 1.85, frames: 4 },
+      crawler: { url: assetUrl('sprites/iso/crawler.png'), fallback: assetUrl('sprites/enemies/lunger.png'), h: 1.15, frames: 4 },
+      boss: { url: assetUrl('sprites/iso/boss.png'), fallback: assetUrl('sprites/enemies/boss.png'), h: 3.1, frames: 4 },
     },
   },
 };
@@ -86,15 +91,26 @@ export function createSpritePropFactory() {
   function getTexture(url, onReady) {
     let entry = textureCache.get(url);
     if (!entry) {
-      entry = { tex: null, listeners: [], aspect: 1 };
-      entry.tex = loader.load(url, (loaded) => {
-        const img = loaded.image;
-        if (img && img.width && img.height) {
-          entry.aspect = img.width / img.height;
+      entry = { tex: null, listeners: [], aspect: 1, failed: false };
+      entry.tex = loader.load(
+        url,
+        (loaded) => {
+          const img = loaded.image;
+          if (img && img.width && img.height) {
+            entry.aspect = img.width / img.height;
+          }
+          for (const cb of entry.listeners) cb(entry.aspect, entry.tex);
+          entry.listeners.length = 0;
+        },
+        undefined,
+        () => {
+          // Missing asset: tell listeners so callers can fall back instead of
+          // rendering an invisible sprite with an empty texture.
+          entry.failed = true;
+          for (const cb of entry.listeners) cb(null, null);
+          entry.listeners.length = 0;
         }
-        for (const cb of entry.listeners) cb(entry.aspect, entry.tex);
-        entry.listeners.length = 0;
-      });
+      );
       entry.tex.magFilter = THREE.NearestFilter;
       entry.tex.minFilter = THREE.NearestFilter;
       entry.tex.generateMipmaps = false;
@@ -102,7 +118,9 @@ export function createSpritePropFactory() {
       textureCache.set(url, entry);
     }
 
-    if (entry.tex.image && entry.tex.image.width && entry.tex.image.height) {
+    if (entry.failed) {
+      onReady(null, null);
+    } else if (entry.tex.image && entry.tex.image.width && entry.tex.image.height) {
       entry.aspect = entry.tex.image.width / entry.tex.image.height;
       onReady(entry.aspect, entry.tex);
     } else {
@@ -156,6 +174,20 @@ export function createSpritePropFactory() {
     sprite.scale.set((flipX ? -1 : 1) * worldHeight, worldHeight, 1);
 
     mat.map = getTexture(url, (sheetAspect, tex) => {
+      if (!sheetAspect || !tex) {
+        // Never leave a character invisible: fall back to legacy art if the
+        // iso sheet is missing (e.g. a stale service-worker cache).
+        if (opts.fallbackUrl) {
+          getTexture(opts.fallbackUrl, (fallbackAspect, fallbackTex) => {
+            if (!fallbackAspect || !fallbackTex) return;
+            sprite.userData.aspect = fallbackAspect;
+            sprite.scale.set((flipX ? -1 : 1) * worldHeight * fallbackAspect, worldHeight, 1);
+            mat.map = fallbackTex;
+            mat.needsUpdate = true;
+          });
+        }
+        return;
+      }
       const aspect = sheetAspect / frameCount;
       sprite.userData.aspect = aspect;
       sprite.scale.set((flipX ? -1 : 1) * worldHeight * aspect, worldHeight, 1);

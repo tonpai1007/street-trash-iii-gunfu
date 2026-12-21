@@ -79,7 +79,6 @@ export class GunFuHudController {
       hudLevel: document.getElementById('hudLevel'),
       hudXpText: document.getElementById('hudXpText'),
       hudXpBar: document.getElementById('hudXpBar'),
-      hudStaminaBar: document.getElementById('hudStaminaBar'),
       hudFlowLabel: document.getElementById('hudFlowLabel'),
       hudFlowText: document.getElementById('hudFlowText'),
       hudFlowBar: document.getElementById('hudFlowBar'),
@@ -269,19 +268,28 @@ export class GunFuHudController {
     this.el.diegeticPlayerHud.style.top = `${(pos.y + 28).toFixed(1)}px`;
 
     const reloading = p.reloadTimer > 0;
-    this.el.diegeticReload.classList.toggle('hidden', !reloading);
-    if (reloading) {
+    const jammed = Boolean(p.jammed);
+    const showBar = reloading || jammed;
+    this.el.diegeticReload.classList.toggle('hidden', !showBar);
+    if (jammed) {
+      const prog = 1 - p.jamTimer / Math.max(0.01, JAM_QTE_DURATION);
+      this.el.diegeticReloadCursor.style.left = `${Math.max(0, Math.min(98, prog * 100)).toFixed(1)}%`;
+    } else if (reloading) {
       const prog = 1 - p.reloadTimer / Math.max(0.01, p.reloadDuration);
       this.el.diegeticReloadCursor.style.left = `${Math.max(0, Math.min(98, prog * 100)).toFixed(1)}%`;
     }
 
-    const dAmmo = reloading
+    const dAmmo = jammed
       ? this.touchMode
-        ? 'RELOAD'
-        : 'RELOAD [R]'
-      : p.overPressuredMag
-        ? `+FMJ ${p.ammo}`
-        : `${p.ammo}`;
+        ? 'CLEAR JAM'
+        : 'JAMMED [R]'
+      : reloading
+        ? this.touchMode
+          ? 'RELOAD'
+          : 'RELOAD [R]'
+        : p.overPressuredMag
+          ? `+FMJ ${p.ammo}`
+          : `${p.ammo}`;
     this.setText('diegeticAmmo', this.el.diegeticAmmo, dAmmo);
     this.el.diegeticSlideDot.classList.toggle('is-cooling', p.slideCooldown > 0);
     this.el.diegeticCqcDot.classList.toggle('is-cooling', p.cqcCooldown > 0);
@@ -663,8 +671,9 @@ export class GunFuHudController {
 
       const hasNodes = sim.equippedNodes.length > 0;
       this.el.endCircuitSummary.classList.toggle('hidden', !hasNodes);
-      if (hasNodes && this.cache.endNodes !== sim.equippedNodes.length) {
-        this.cache.endNodes = sim.equippedNodes.length;
+      const endCircuitKey = sim.equippedNodes.map((n) => n.id).join('|');
+      if (hasNodes && this.cache.endNodes !== endCircuitKey) {
+        this.cache.endNodes = endCircuitKey;
         this.renderCircuitStrip(this.el.endCircuitSummary, sim.equippedNodes, null);
       }
 
@@ -696,8 +705,9 @@ export class GunFuHudController {
       if (this.el.pauseCircuitHint) {
         this.el.pauseCircuitHint.classList.toggle('hidden', sim.equippedNodes.length < 2);
       }
-      if (this.lastPauseCircuitLen !== sim.equippedNodes.length) {
-        this.lastPauseCircuitLen = sim.equippedNodes.length;
+      const pauseCircuitKey = sim.equippedNodes.map((n) => n.id).join('|');
+      if (this.lastPauseCircuitLen !== pauseCircuitKey) {
+        this.lastPauseCircuitLen = pauseCircuitKey;
         this.selectedCircuitIdx = null;
         this.renderCircuitStrip(
           this.el.pauseCircuitStrip,
@@ -804,10 +814,6 @@ export class GunFuHudController {
     );
     this.el.hudAmmoBar.style.width = `${Math.max(0, Math.min(100, (p.ammo / p.maxAmmo) * 100))}%`;
 
-    if (this.el.hudStaminaBar) {
-      this.el.hudStaminaBar.style.width = `${Math.max(0, Math.min(100, (p.stamina / p.maxStamina) * 100))}%`;
-    }
-
     const reloading = p.reloadTimer > 0;
     const jammed = Boolean(p.jammed);
     this.el.activeReloadTrack.classList.toggle('hidden', !reloading && !jammed);
@@ -889,12 +895,16 @@ export class GunFuHudController {
 
     for (const slotBtn of this.el.hudWeaponSlots) {
       const wid = slotBtn.dataset.weapon;
+      // One carried firearm: only the active slot is shown.
+      slotBtn.classList.toggle('hidden', wid !== p.weaponId);
       slotBtn.classList.toggle('is-active', wid === p.weaponId);
       if (p.reserves) {
         if (wid === 'breacher_12g') {
           this.setText('slot12g', slotBtn, `[2] 12G (${p.reserves.breacher_12g})`);
         } else if (wid === 'pdw_9') {
           this.setText('slotPdw', slotBtn, `[3] PDW (${p.reserves.pdw_9})`);
+        } else if (wid === 'rifle_308') {
+          this.setText('slot308', slotBtn, `[4] 308 (${p.reserves.rifle_308})`);
         } else if (wid === 'revolver_357') {
           this.setText('slot357', slotBtn, `[5] .357 (${p.reserves.revolver_357})`);
         }

@@ -2,7 +2,7 @@
  * All shell paths are relative to the service worker location so the game
  * also works when hosted under a sub-path (e.g. GitHub Pages). */
 const CACHE_PREFIX = 'street-trash-iii-';
-const CACHE = `${CACHE_PREFIX}v2`;
+const CACHE = `${CACHE_PREFIX}v4`;
 const APP_SHELL = [
   './',
   './index.html',
@@ -35,7 +35,7 @@ async function precacheShell() {
     const html = await response.clone().text();
     await cache.put('./index.html', response);
     const assets = new Set();
-    for (const match of html.matchAll(/(?:src|href)="([^"]*\/assets\/[^"]+)"/g)) {
+    for (const match of html.matchAll(/(?:src|href)="([^"]*(?:\/|^|\.)assets\/[^"]+)"/g)) {
       assets.add(match[1]);
     }
     if (assets.size) await addAllSafe(cache, [...assets]);
@@ -92,16 +92,37 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Hashed build assets and sprites: cache-first, fill cache on first fetch.
+  // Vite-hashed bundles under /assets/ are immutable -> cache-first.
+  // Unhashed assets (sprites, icons, manifest) -> stale-while-revalidate.
+  const isHashedAsset = /(?:^|\/)assets\/.+-[A-Za-z0-9_-]{6,}\.[a-z0-9]+$/i.test(url.pathname);
+  if (isHashedAsset) {
+    event.respondWith(
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        return fetch(request)
+          .then((response) => {
+            cacheResponse(request, response);
+            return response;
+          })
+          .catch(() => cached || Response.error());
+      })
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request)
+      const networkFetch = fetch(request)
         .then((response) => {
           cacheResponse(request, response);
           return response;
         })
-        .catch(() => cached || Response.error());
+        .catch(() => null);
+      if (cached) {
+        event.waitUntil(networkFetch);
+        return cached;
+      }
+      return networkFetch.then((res) => res || Response.error());
     })
   );
 });

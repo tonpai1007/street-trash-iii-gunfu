@@ -5,12 +5,12 @@
 | Field | Value |
 |---|---|
 | **Document ID** | `GDD-TDD-001` |
-| **Version** | `1.5` |
-| **Status** | `As-Built Prototype Specification` |
+| **Version** | `1.6` |
+| **Status** | `As-Built 3D Isometric Prototype Specification` |
 | **Working Title** | `STREET TRASH III: DEZOMBIFIER` (Narrative/Theme Decoupled) |
 | **Genre** | Isometric / Angled-MOBA Physical-Action Horde Roguelite |
-| **Target Platforms** | Steam (PC / Steam Deck), iOS (App Store) |
-| **Prototype Stack** | Vite + Vanilla ES Modules + HTML5 Canvas (Blank-Polygon Greybox) + Web Audio + Vitest |
+| **Target Platforms** | Web / PWA (Desktop & Mobile Touch), Steam (PC / Steam Deck), iOS (App Store) |
+| **Prototype Stack** | Vite + Three.js (True 3D Orthographic Isometric) + Vanilla ES Modules + Web Audio + PWA (`sw.js`) + Vitest |
 | **Iteration Strategy** | Iterate up from blank polygon primitives in Vite (validate mechanics/physics/circuit feel first, zero sprite/final art until gameplay is proven) |
 | **Production Stack** | Godot 4 (GDScript) + GUT + GodotSteam + Cloud macOS Xcode Pipeline |
 | **Reference Comps** | *League of Legends: Swarm* (camera/accessibility), *John Wick* / *Hotline Miami* (physical Gun-Fu), *Noita* (ordered action chaining) |
@@ -56,28 +56,16 @@ flowchart LR
 - **Act 2 (Extraction Push):** Gunfire and vehicle detonations escalate horde density; fight back to the central cargo lift, then choose to bank the run or push to the rooftop.
 - **Act 3 (Rooftop Holdout):** Survive 60 seconds on an exposed helipad with 4 HVAC cover blocks against telegraphed elites and an Apex Infected threat.
 
-### 3.2 Decoupled Content Schema
-All narrative text, district labels, character kits, and weapon names live in static JSON/data tables so theme and story can be swapped without touching simulation or circuit code:
+### 3.2 Starting Specialists (`src/core/specialists.js`)
+All narrative text, district labels, character kits, and weapon names live in static data tables so theme and story can be swapped without touching simulation or circuit code:
 
-```json
-{
-  "themeId": "urban_quarantine_v1",
-  "world": {
-    "objectiveItemSingular": "Lift Fuse",
-    "objectiveItemPlural": "Lift Fuses",
-    "buildingLabels": ["DINER", "PAWN", "PARKING", "CLINIC", "LIQUOR", "TRANSIT"]
-  },
-  "specialists": [
-    {
-      "id": "courier",
-      "displayName": "Street Courier",
-      "tacticalSkill": "combat_slide",
-      "ultimateSkill": "adrenaline_rush",
-      "baseStats": { "maxHp": 100, "speed": 235, "slideCooldown": 2.0 }
-    }
-  ]
-}
-```
+| Specialist | `id` | `hpMult` | `speedMult` | `reloadMult` | Starting Bottles |
+|---|---|---:|---:|---:|---:|
+| Street Operator | `operator` | `1.00x` | `1.00x` | `1.00x` | `0` |
+| Ex-Bouncer | `brute` | `1.25x` | `0.90x` | `1.10x` | `0` |
+| Ex-Courier | `scout` | `0.85x` | `1.12x` | `0.90x` | `2` |
+
+- **Invariants:** Specialist `hpMult` and Safehouse `runBonusHp` (Trauma Kit) persist across `pickNode()` and `switchSpecialist()`. Each specialist's starting bottle bonus is granted at most once per run (`specialistBottleGrants`).
 
 ### 3.3 Camera & 2.5D Projection Math
 - **Vite Prototype (Blank-Polygon Greybox, Canvas 2D Oblique Projection):**
@@ -174,7 +162,18 @@ Every dynamic body (`Player`, `Zombie`, `VolatileDrum`, `PushableDumpster`) trac
 - **Over-Penetration:** Bullet carries `penetration` integer; each body pierced decrements `penetration` by `1` and scales remaining damage by `0.85`.
 - **Steel-Jacket Ricochet:** On static AABB/perimeter hit with `bouncesLeft > 0`, reflect velocity across collision normal $\vec{v}' = \vec{v} - 2(\vec{v} \cdot \hat{n})\hat{n}$, decrement `bouncesLeft`, clear `hitIds` so the reflected round can strike new or bounced targets.
 - **Point-Blank Stagger:** Hits at distance $d \le 160\text{ px}$ apply `pointBlankStaggerMult` and trigger `CLOSE_RANGE` circuit hooks.
-- **Empty-Mag Throw:** Triggering `RELOAD_OR_THROW` when `ammo == 0` launches a spent-mag projectile (`speed = 680 px/s`, `damage = 18`, `stagger = 1.1s`) along `aimAngle` and emits `Event.EMPTY_MAG_THROW`.
+- **Empty-Mag Throw:** Triggering `RELOAD_OR_THROW` when `ammo == 0` launches a spent-mag projectile (`speed = 20 u/s`, `damage = 10`, `stagger = 0.5s`) along `aimAngle` and emits `Event.EMPTY_MAG_THROW`. If reserve ammo for the active weapon is `0`, the mag throw still fires without locking the player into a phantom reload timer.
+- **Firearm Roster (`src/systems/weapons.js`):**
+
+| Firearm | `id` | Damage × Pellets | Rate (`/s`) | Mag | Reload (`s`) | Pen Bonus | Reserve Cap |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 9MM TACTICAL | `pistol_9mm` | `24 × 1` | `4.0` | `12` | `1.4` | `0` | `96` |
+| 12G BREACHER | `breacher_12g` | `13 × 5` | `1.3` | `5` | `1.8` | `0` | `30` |
+| PDW-9 AUTO | `pdw_9` | `14 × 1` | `7.0` | `24` | `1.6` | `0` | `120` |
+| 308 DMR | `rifle_308` | `55 × 1` | `1.8` | `8` | `2.0` | `+2` | `48` |
+| `.357 MAGNUM` | `revolver_357` | `65 × 1` | `1.9` | `6` | `2.2` | `+1` | `24` |
+
+- **Ammo Pickup Parity:** Ammo drops always grant `9MM` reserve plus a scaled refill for the currently equipped non-9mm firearm (`12G`, `PDW-9`, `308`, or `.357`). `grantKineticAmmo()` refills all four special reserves including `.357`.
 - **Kick-Reload:** Executing `CQC_SHOVE` against a `STAGGERED` enemy triggers instant reload (`ammo = maxAmmo`) if a `Kick-Reload` node is active.
 - **Street Hazards:**
   - **Oil Slicks:** Circle zones (`r = 75 px`) reducing `k_drag` to `1.5`, causing Sprinters to overshoot and collide.
@@ -187,7 +186,7 @@ Every dynamic body (`Player`, `Zombie`, `VolatileDrum`, `PushableDumpster`) trac
 #### 5.4.1 Perfect-Dodge Time Dilation ("Witch Time")
 
 - **Trigger:** `SLIDE` i-frames begin within `PERFECT_DODGE_WINDOW = 0.12s` of a telegraphed attack's impact.
-- **Effect:** enemy and projectile timescale `0.35` for `0.45s`; the player stays at `1.0`.
+- **Effect:** enemy and enemy `acid` projectile timescale `0.35` for `0.45s`; the player and player projectiles (bullets, thrown mags, bottles) stay at `1.0`.
 - **Reward:** `+15 FLOW`, `adrenaline += 1`, variety window refreshed.
 - **Gate:** once per `6s`, or costs one `adrenaline` charge.
 - **Presentation:** desaturation, vignette, one bass hit.
@@ -208,11 +207,11 @@ Street props are pickups that replace the primary weapon until broken or emptied
 
 | Weapon | Reach | Arc | Impulse `J` | Durability | `moveId` |
 |---|---|---|---|---|---|
-| Folding Chair | `46px` | `110 deg` | `900` | `3` | `chair_smash` |
-| Steel Pipe | `38px` | `70 deg` | `520` | `5` | `pipe_strike` |
-| Glass Bottle | `30px` | `45 deg` | `300` | `1` | `bottle_smash` |
-| Sawed-Off (1 shell) | `300px` | cone | `700` | `1` | `shotgun_last` |
-| Fire Axe | `52px` | `80 deg` | `1100` | `4` | `axe_chop` |
+| Folding Chair | `2.4 u` | `0.96 rad` | `900` | `3` | `chair_smash` |
+| Steel Pipe | `2.1 u` | `0.61 rad` | `520` | `5` | `pipe_strike` |
+| Fire Axe | `2.6 u` | `0.70 rad` | `1100` | `4` | `axe_chop` |
+| Machete | `2.2 u` | `0.70 rad` | `300` | `6` | `machete_slash` |
+| Sawed-Off (1 shell) | `9.0 u` | `0.35 rad` | `700` | `1` | `shotgun_last` |
 
 - Each weapon is a distinct `moveId`, so scavenging feeds the variety economy of §6.5 directly.
 - A shattered bottle also emits a noise ping (§5.3).
@@ -272,7 +271,7 @@ Street props are pickups that replace the primary weapon until broken or emptied
 
 ### 5.10 Focus Burst
 
-- At `SHARP`+ holding `50+` composure, `FOCUS_BURST` spends `50` for `2s` of `0.4x` enemy/projectile time while the player stays at full speed.
+- At `SHARP`+ holding `50+` composure, `FOCUS_BURST` spends `50` for `2s` of `0.4x` enemy and enemy `acid` projectile time while the player and player projectiles stay at full speed.
 - Stacks multiplicatively with Witch Time.
 
 ### 5.11 Struggle, Corpses & Barricades
@@ -505,14 +504,14 @@ The `TriggerEvent` union gains `ON_RANK_UP`, `ON_RANK_DOWN`, `ON_FINISHER` and `
 
 | Archetype | HP | Mass | Speed (u/s) | Telegraph / Behavior | Primary Counterplay |
 |---|---|---|---|---|---|
-| **Walker** | `36` | `70` | `2.3` | Direct pursuit; latches a grab at contact and bites every 2nd tick | Shove off, backpedal, stomp when downed |
-| **Sprinter** | `24` | `55` | `3.4` | Fast flanker; slips on Oil Slicks (`0.18x` drag) | Oil traps, point-blank stagger |
-| **Riot Bruiser** | `130` | `150` | `1.5` | Frontal armor (`0.5x` non-pierce damage) | Over-penetration, Wall-Slam, CQC kick |
-| **Lunger** | `46` | `75` | `2.3` | `0.9s` windup + red ground lane telegraph, then pounces | Side-slide, parry window, mid-lunge Shoulder-Check into wall |
-| **Volatile Carrier** | `40` | `85` | `2.0` | Spits acid (`0.9s` telegraph, `10` dmg); explodes on death or high-speed Wall-Slam | Shove/kick into enemy cluster, dodge the spit |
-| **Screamer** | `55` | `80` | `2.1` | Screams after a `0.7s` telegraph, stunning and damaging nearby players | Kill at range, stay out of its radius |
-| **Crawler** | `30` | `45` | `3.0` | Low, fast, slips under slides | Stomp, point-blank |
-| **Apex Boss (Rooftop)** | `650` | `260` | `2.1` | Telegraphed charge lanes + radial shockwave slam | HVAC cover, Wall-Slam windows, Focus Burst |
+| **Walker** | `36` | `70` | `1.8` | Direct pursuit; latches a grab at contact and bites every 2nd tick | Shove off, backpedal, stomp when downed |
+| **Sprinter** | `24` | `55` | `2.7` | Fast flanker; slips on Oil Slicks (`0.18x` drag) | Oil traps, point-blank stagger |
+| **Riot Bruiser** | `130` | `150` | `1.2` | Frontal armor (`0.5x` non-pierce damage) | Over-penetration, Wall-Slam, CQC kick |
+| **Lunger** | `46` | `75` | `1.8` | `0.9s` windup + red ground lane telegraph, then pounces | Side-slide, parry window, mid-lunge Shoulder-Check into wall |
+| **Volatile Carrier** | `40` | `85` | `1.6` | Spits acid (`0.9s` telegraph, `10` dmg); explodes on death or high-speed Wall-Slam | Shove/kick into enemy cluster, dodge the spit |
+| **Screamer** | `55` | `80` | `1.7` | Screams after a `0.7s` telegraph, stunning and damaging nearby players | Kill at range, stay out of its radius |
+| **Crawler** | `30` | `45` | `2.4` | Low, fast, slips under slides | Stomp, point-blank |
+| **Apex Boss (Rooftop)** | `650` | `260` | `1.7` | Telegraphed charge lanes + `1.1s` radial shockwave slam | HVAC cover, Wall-Slam windows, Focus Burst |
 
 - **Elite variants:** a spawn chance for gold-tinted elites with `1.5x` HP, `1.3x` damage, `2x` XP and a guaranteed medkit drop.
 

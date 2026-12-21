@@ -143,7 +143,7 @@ export function getMeleePropById(id) {
 
 /** Light -> heavy -> finisher string shared by every improvised weapon. */
 export const MELEE_COMBO_STAGES = [
-  { damage: 0.7, impulse: 0.7, stagger: 0.5, duration: 0.28, stamina: 8, label: '' },
-  { damage: 1.0, impulse: 1.0, stagger: 0.9, duration: 0.38, stamina: 12, label: '_heavy' },
-  { damage: 1.6, impulse: 1.5, stagger: 1.3, duration: 0.5, stamina: 16, label: '_finisher' },
+  { damage: 0.7, impulse: 0.7, stagger: 0.5, duration: 0.28, label: '' },
+  { damage: 1.0, impulse: 1.0, stagger: 0.9, duration: 0.38, label: '_heavy' },
+  { damage: 1.6, impulse: 1.5, stagger: 1.3, duration: 0.5, label: '_finisher' },
 ];

@@ -12,7 +12,7 @@ import {
   createCircuitCompiler,
   dispatchCircuitEvent,
 } from './circuit.js';
-import { getMeleePropById, getWeaponById, MELEE_COMBO_STAGES } from './weapons.js';
+import { getMeleePropById, getWeaponById, MELEE_COMBO_STAGES, WEAPONS } from './weapons.js';
 import { isReachable } from './navigation.js';
 import { createRng } from '../core/rng.js';
 import { SPECIALISTS, getSpecialistById } from '../core/specialists.js';
@@ -95,11 +95,6 @@ export const SECTOR_NAMES = [
   'TRANSIT YARD',
 ];
 
-export const STAMINA_MAX = 100;
-export const STAMINA_COSTS = { slide: 28, shove: 22, parry: 18 };
-export const STAMINA_REGEN_PER_SEC = 20;
-export const GRAB_BREAK_STAMINA = 20;
-
 export const KNOCKDOWN_TIME = 1.4;
 export const GET_UP_WINDOW_MIN = 0.2;
 export const GET_UP_WINDOW_MAX = 0.5;
@@ -142,6 +137,10 @@ const SAVE_FIELDS = [
   'notorietyWave',
   'witchTimeTimer',
   'witchTimeCooldown',
+  'focusTimer',
+  'runBonusHp',
+  'specialistBottleGrants',
+  'streetRooms',
   'player',
   'enemies',
   'projectiles',
@@ -317,6 +316,25 @@ export class GunFuSimulation {
     }
   }
 
+  /** Scatter a few swap-ready firearms on the street, clear of obstacles. */
+  spawnWeaponPickups() {
+    const ids = WEAPONS.map((w) => w.id).filter((id) => id !== this.player.weaponId);
+    for (let i = 0; i < 3 && ids.length > 0; i += 1) {
+      const weaponId = ids.splice(Math.floor(this.rng() * ids.length), 1)[0];
+      for (let tries = 0; tries < 30; tries += 1) {
+        const x = (this.rng() * 2 - 1) * (this.arenaHalf - 3);
+        const z = (this.rng() * 2 - 1) * (this.arenaHalf - 3);
+        const blocked = this.obstacles.some(
+          (o) => Math.abs(x - o.x) <= o.w / 2 + 1.5 && Math.abs(z - o.z) <= o.d / 2 + 1.5
+        );
+        if (blocked) continue;
+        if (!isReachable(this.obstacles, { x: 0, z: 0 }, { x, z }, this.arenaHalf)) continue;
+        this.pickups.push({ id: this.nextId++, x, z, kind: 'weapon', weaponId, value: 0 });
+        break;
+      }
+    }
+  }
+
   getRunScore() {
     const threatMult = this.threatLevel === 'menace' ? 1.5 : 1;
     return (
@@ -332,7 +350,13 @@ export class GunFuSimulation {
     const fields = {};
     for (const key of SAVE_FIELDS) fields[key] = this[key];
     return JSON.stringify(
-      { v: 1, runSeed: this.runSeed, rngState: this.rng.getState(), fields },
+      {
+        v: 1,
+        runSeed: this.runSeed,
+        rngState: this.rng.getState(),
+        usedSignatures: this.compiler.getUsedSignatures ? this.compiler.getUsedSignatures() : [],
+        fields,
+      },
       (key, value) => (value instanceof Set ? { __set: [...value] } : value)
     );
   }
@@ -349,6 +373,9 @@ export class GunFuSimulation {
       for (const [key, value] of Object.entries(data.fields)) this[key] = value;
       this.runSeed = data.runSeed;
       this.rng.setState(data.rngState);
+      if (Array.isArray(data.usedSignatures) && this.compiler.setUsedSignatures) {
+        this.compiler.setUsedSignatures(data.usedSignatures);
+      }
       this.state = 'PLAYING';
       this.firingHeld = false;
       this.events = [];
@@ -375,6 +402,8 @@ export class GunFuSimulation {
     this.roomCooldown = 0;
     this.switchCooldown = 0;
     this.specialistPools = {};
+    this.specialistBottleGrants = { [this.getSpecialist().id]: true };
+    this.runBonusHp = 0;
     this.altObjective = createRng(`${this.runSeed}:objective`)() < 0.5;
     this.holdProgress = 0;
     this.liftHoldProgress = 0;
@@ -441,9 +470,6 @@ export class GunFuSimulation {
       meleeCombo: 0,
       meleeComboTimer: 0,
       counterTimer: 0,
-      stamina: STAMINA_MAX,
-      maxStamina: STAMINA_MAX,
-      staminaRegenDelay: 0,
       cancelVerb: null,
       cancelTimer: 0,
       grabbedBy: null,
@@ -511,6 +537,7 @@ export class GunFuSimulation {
     this.pickups = [];
     this.corpses = [];
     this.spawnMeleePickups();
+    this.spawnWeaponPickups();
     this.fuelDrums = layout.drums.map((d) => ({
       ...d,
       hp: 40,
@@ -605,10 +632,18 @@ export class GunFuSimulation {
     const p = this.player;
     // Each specialist keeps their own HP pool.
     if (this.specialistPools[prev.id] !== 0) this.specialistPools[prev.id] = p.hp;
-    p.maxHp = Math.max(20, Math.round((p.maxHp / prev.hpMult) * spec.hpMult));
+    const bonusHp = this.runBonusHp || 0;
+    p.maxHp = Math.max(
+      20,
+      Math.round(((p.maxHp - bonusHp) / prev.hpMult) * spec.hpMult) + bonusHp
+    );
     const stashed = this.specialistPools[spec.id];
     p.hp = stashed == null ? p.maxHp : Math.min(p.maxHp, Math.max(1, stashed));
-    p.bottles = Math.max(0, Math.min(5, (p.bottles || 0) - prev.bottles + spec.bottles));
+    if (!this.specialistBottleGrants) this.specialistBottleGrants = {};
+    if (!this.specialistBottleGrants[spec.id] && spec.bottles > 0) {
+      p.bottles = Math.min(5, (p.bottles || 0) + spec.bottles);
+      this.specialistBottleGrants[spec.id] = true;
+    }
     p.invulnTimer = Math.max(p.invulnTimer, 0.6);
 
     this.specialistId = spec.id;
@@ -1101,11 +1136,14 @@ export class GunFuSimulation {
     }
   }
 
-  grantKineticAmmo(shells = 0, pdwRounds = 0, rifleRounds = 0) {
+  grantKineticAmmo(shells = 0, pdwRounds = 0, rifleRounds = 0, revolverRounds = null) {
     const r = this.player.reserves;
     r.breacher_12g = Math.min(30, r.breacher_12g + shells);
     r.pdw_9 = Math.min(120, r.pdw_9 + pdwRounds);
     r.rifle_308 = Math.min(48, (r.rifle_308 || 0) + rifleRounds);
+    const revAdd =
+      revolverRounds === null ? (rifleRounds > 0 ? Math.max(2, Math.ceil(rifleRounds / 2)) : 0) : revolverRounds;
+    r.revolver_357 = Math.min(24, (r.revolver_357 || 0) + revAdd);
   }
 
   refillMagazineFromReserve() {
@@ -1181,11 +1219,6 @@ export class GunFuSimulation {
     p.cancelTimer = Math.max(0, (p.cancelTimer || 0) - stepDt);
     p.meleeComboTimer = Math.max(0, (p.meleeComboTimer || 0) - stepDt);
     if (p.meleeComboTimer <= 0) p.meleeCombo = 0;
-    p.staminaRegenDelay = Math.max(0, p.staminaRegenDelay - stepDt);
-    if (p.staminaRegenDelay <= 0) {
-      const rankRegen = this.getRank().min >= 80 ? 1.3 : this.getRank().min >= 40 ? 1.15 : 1;
-      p.stamina = Math.min(p.maxStamina, p.stamina + STAMINA_REGEN_PER_SEC * rankRegen * stepDt);
-    }
     if (p.grabbedBy) {
       p.grabTimer = Math.max(0, p.grabTimer - stepDt);
       p.grabTickTimer -= stepDt;
@@ -1281,7 +1314,7 @@ export class GunFuSimulation {
     const enemyDt = stepDt * enemyScale;
     this.updateSpawning(stepDt);
     this.updateEnemies(enemyDt);
-    this.updateProjectiles(enemyDt);
+    this.updateProjectiles(stepDt, enemyDt);
     this.updatePickups(stepDt);
     this.updateFireZones(stepDt);
     this.updateBarricades(stepDt);
@@ -1414,6 +1447,15 @@ export class GunFuSimulation {
     const room = this.streetRooms[roomIndex % this.streetRooms.length];
     this.obstacles = room.obstacles;
     this.oilSlicks = room.oilSlicks;
+    this.carAlarms = this.obstacles
+      .filter((o) => o.kind === 'car')
+      .map((car) => ({
+        id: car.id,
+        x: car.x,
+        z: car.z,
+        alarmTimer: 0,
+        cooldown: 0,
+      }));
   }
 
   updateActProgression(dt) {
@@ -1482,7 +1524,6 @@ export class GunFuSimulation {
     ) {
       return false;
     }
-    if (p.stamina < STAMINA_COSTS.slide) return false;
 
     let threat = null;
     let threatDist = Infinity;
@@ -1627,7 +1668,6 @@ export class GunFuSimulation {
     const prop = getMeleePropById(p.meleeWeapon.propId);
     const stageIdx = p.meleeCombo || 0;
     const stage = MELEE_COMBO_STAGES[stageIdx];
-    if (!this.spendStamina(stage.stamina)) return false;
     p.nextShotTime = this.elapsed + stage.duration;
 
     const aimX = Math.cos(p.aimAngle);
@@ -1817,13 +1857,23 @@ export class GunFuSimulation {
       this.emit('magThrow', { x: p.x, z: p.z });
       this.emit('callout', { x: p.x, z: p.z, text: 'MAG THROW!', color: '#facc15' });
       if (Number.isFinite(p.reserves[p.weaponId]) && p.reserves[p.weaponId] <= 0) {
-        this.selectWeapon('pistol_9mm');
-        this.emit('callout', { x: p.x, z: p.z, text: 'RESERVE EMPTY -> 9MM', color: '#fbbf24' });
+        p.reloadTimer = 0;
+        this.emit('callout', {
+          x: p.x,
+          z: p.z,
+          text: 'OUT OF AMMO - SWAP OR MELEE',
+          color: '#fbbf24',
+        });
       }
     } else {
       if (Number.isFinite(p.reserves[p.weaponId]) && p.reserves[p.weaponId] <= 0) {
         p.reloadTimer = 0;
-        this.selectWeapon('pistol_9mm');
+        this.emit('callout', {
+          x: p.x,
+          z: p.z,
+          text: 'OUT OF AMMO - SWAP OR MELEE',
+          color: '#fbbf24',
+        });
         return false;
       }
       this.emit('callout', { x: p.x, z: p.z, text: 'RELOADING...', color: '#94a3b8' });
@@ -2006,7 +2056,6 @@ export class GunFuSimulation {
 
     p.slideDirX = dx;
     p.slideDirZ = dz;
-    if (!this.spendStamina(STAMINA_COSTS.slide)) return false;
     p.slideTimer = 0.18;
     p.slideCooldown = this.stats.slideCooldown;
     p.invulnTimer = Math.max(p.invulnTimer, 0.12);
@@ -2023,13 +2072,6 @@ export class GunFuSimulation {
    * RMB / Q press: Point-Blank Finisher on low-HP staggered zombie,
    * Human Shield grab on healthy staggered zombie, or normal CQC Shove.
    */
-  spendStamina(amount) {
-    const p = this.player;
-    if (p.stamina < amount) return false;
-    p.stamina -= amount;
-    p.staminaRegenDelay = 0.6;
-    return true;
-  }
 
   /** Open a short window where the next verb can cancel recovery/cooldown. */
   grantCancel(verb, duration) {
@@ -2188,7 +2230,6 @@ export class GunFuSimulation {
     if (!target) return null;
     const windup = Math.max(target.telegraphTimer || 0, target.slamTelegraph || 0);
     if (windup > GOOD_PARRY_WINDOW) return null;
-    if (!this.spendStamina(STAMINA_COSTS.parry)) return null;
 
     const perfect = windup <= PERFECT_PARRY_WINDOW;
     target.telegraphTimer = 0;
@@ -2222,13 +2263,8 @@ export class GunFuSimulation {
     const p = this.player;
     if (p.shieldEnemyId !== null) return 'holding';
     if (p.grabbedBy) {
-      if (this.spendStamina(GRAB_BREAK_STAMINA)) {
-        this.breakGrab(true);
-        return 'break';
-      }
-      p.grabTimer = Math.max(0, p.grabTimer - 0.2);
-      this.emit('callout', { x: p.x, z: p.z, text: 'STRUGGLE! NO STAMINA', color: '#f87171' });
-      return 'struggle';
+      this.breakGrab(true);
+      return 'break';
     }
     const downed = this.findDownedTarget();
     if (downed) {
@@ -2331,7 +2367,6 @@ export class GunFuSimulation {
     }
     if (canCancel && p.cqcCooldown > 0) this.consumeCancel('cqc');
 
-    if (!this.spendStamina(STAMINA_COSTS.shove)) return false;
     p.cqcCooldown = 0.65;
     this.guide.steps.cqcShoved = true;
     const aimX = Math.cos(p.aimAngle);
@@ -2495,8 +2530,8 @@ export class GunFuSimulation {
     if (p.hp <= 0) this.handlePlayerDown();
   }
 
-  updateProjectiles(dt) {
-    return this.projectileSystem.update(dt);
+  updateProjectiles(dt, enemyDt = dt) {
+    return this.projectileSystem.update(dt, enemyDt);
   }
 
   checkProjectileObstacle(proj) {
@@ -2521,7 +2556,8 @@ export class GunFuSimulation {
         (item.kind === 'xp' || item.kind === 'ammo' || item.kind === 'bottle');
       const magnetRadius = assisted ? 9.0 : 4.5;
       const pullSpeed = assisted ? 20 : 15;
-      if (dist < magnetRadius) {
+      // Weapon drops are deliberate: never magnetized into an unwanted swap.
+      if (item.kind !== 'weapon' && dist < magnetRadius) {
         item.x += (dx / dist) * pullSpeed * dt;
         item.z += (dz / dist) * pullSpeed * dt;
       }
@@ -2546,13 +2582,40 @@ export class GunFuSimulation {
             text: `${prop.name} [LMB SWING]`,
             color: '#f97316',
           });
-        } else if (item.kind === 'ammo') {
-          const r = p.reserves;
-          r.pistol_9mm = Math.min(96, (r.pistol_9mm || 0) + item.value);
+        } else if (item.kind === 'weapon') {
+          const weapon = this.selectWeapon(item.weaponId);
+          this.emit('weaponSwap', { weaponId: weapon.id, x: item.x, z: item.z });
           this.emit('callout', {
             x: item.x,
             z: item.z,
-            text: `+${item.value} 9MM`,
+            text: `${weapon.name} EQUIPPED`,
+            color: '#22d3ee',
+          });
+        } else if (item.kind === 'ammo') {
+          const r = p.reserves;
+          r.pistol_9mm = Math.min(96, (r.pistol_9mm || 0) + item.value);
+          let calloutText = `+${item.value} 9MM`;
+          if (p.weaponId === 'breacher_12g') {
+            const add = Math.max(2, Math.round(item.value * 0.25));
+            r.breacher_12g = Math.min(30, (r.breacher_12g || 0) + add);
+            calloutText += ` / +${add} 12G`;
+          } else if (p.weaponId === 'pdw_9') {
+            const add = Math.max(8, item.value);
+            r.pdw_9 = Math.min(120, (r.pdw_9 || 0) + add);
+            calloutText += ` / +${add} PDW`;
+          } else if (p.weaponId === 'rifle_308') {
+            const add = Math.max(3, Math.round(item.value * 0.35));
+            r.rifle_308 = Math.min(48, (r.rifle_308 || 0) + add);
+            calloutText += ` / +${add} 308`;
+          } else if (p.weaponId === 'revolver_357') {
+            const add = Math.max(3, Math.round(item.value * 0.3));
+            r.revolver_357 = Math.min(24, (r.revolver_357 || 0) + add);
+            calloutText += ` / +${add} .357`;
+          }
+          this.emit('callout', {
+            x: item.x,
+            z: item.z,
+            text: calloutText,
             color: '#eab308',
           });
         } else if (item.kind === 'medkit') {
@@ -2614,7 +2677,7 @@ export class GunFuSimulation {
 
     const p = this.player;
     const weapon = this.getWeapon();
-    p.maxHp = this.stats.maxHp;
+    p.maxHp = Math.round(this.stats.maxHp * this.getSpecialist().hpMult) + (this.runBonusHp || 0);
     p.maxAmmo = Math.max(STAT_CLAMPS.minAmmo, weapon.magSize + this.stats.bonusAmmo);
     p.ammo = Math.min(p.ammo, p.maxAmmo);
     const healDelta = Math.max(0, this.stats.healOnDraft - prevHeal);

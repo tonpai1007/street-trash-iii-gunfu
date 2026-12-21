@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { FeelController } from '../src/core/feel.js';
+import { SPRITE_PROPS } from '../src/systems/spriteProps.js';
 import {
   ARENA_HALF,
   OIL_SLICKS,
@@ -22,11 +25,12 @@ import {
   createCircuitCompiler,
   dispatchCircuitEvent,
 } from '../src/systems/circuit.js';
-import { GunFuSimulation, SLIDE_SPEED, STAMINA_COSTS, STAMINA_MAX } from '../src/systems/simulation.js';
+import { GunFuSimulation, SLIDE_SPEED } from '../src/systems/simulation.js';
 import { frameIndexForAngle } from '../src/systems/facing.js';
 import { createRng } from '../src/core/rng.js';
 import { UrbanSoundEngine, musicIntensityFor, musicLayersFor, panForOffset, proximityVolume } from '../src/core/audio.js';
 import { GAMEPAD_DEADZONE, gamepadToKeys, readGamepad } from '../src/core/gamepad.js';
+import { createAdaptiveQuality, RENDER_SCALE_MIN } from '../src/core/perf.js';
 import {
   DEFAULT_TOUCH_SETTINGS,
   STICK_RADIUS,
@@ -500,7 +504,7 @@ describe('Gameplay Depth Systems', () => {
     expect(sim.enemies.filter((e) => e.type === 'sprinter').length).toBe(5);
   });
 
-  it('tracks Kinetic Ammo Reserve for 12G/PDW, refills via CQC, and falls back to 9MM when empty', () => {
+  it('tracks Kinetic Ammo Reserve for 12G/PDW, refills via CQC, and keeps the carried gun when dry', () => {
     const sim = new GunFuSimulation();
     sim.startRun();
     sim.selectWeapon('breacher_12g');
@@ -513,7 +517,8 @@ describe('Gameplay Depth Systems', () => {
     sim.player.reserves.breacher_12g = 0;
     sim.reloadOrThrowMag();
     expect(sim.projectiles.some((p) => p.kind === 'mag')).toBe(true);
-    expect(sim.player.weaponId).toBe('pistol_9mm');
+    // One carried firearm: no silent fallback to the 9MM.
+    expect(sim.player.weaponId).toBe('breacher_12g');
   });
 
   it('builds Kinetic Flow from Gun-Fu moves, unlocks HOT/OVERDRIVE tiers, and decays when idle', () => {
@@ -1314,22 +1319,18 @@ describe('Endless Sector Loop', () => {
   });
 });
 
-describe('Survival Realism: Stamina & Grabs', () => {
-  it('spends stamina on committed actions and regenerates it', () => {
+describe('Survival Realism: Cooldowns & Grabs', () => {
+  it('gates committed actions by cooldowns instead of a stamina meter', () => {
     const sim = new GunFuSimulation();
     sim.startRun();
+    expect(sim.player.stamina).toBeUndefined();
     expect(sim.triggerSlide()).toBe(true);
-    expect(sim.player.stamina).toBe(STAMINA_MAX - STAMINA_COSTS.slide);
+    expect(sim.player.slideCooldown).toBeGreaterThan(0);
 
-    const after = sim.player.stamina;
-    sim.player.staminaRegenDelay = 0;
-    sim.update(0.05);
-    expect(sim.player.stamina).toBeGreaterThan(after);
-
-    sim.player.stamina = 0;
-    sim.player.slideCooldown = 0;
     sim.player.slideTimer = 0;
     expect(sim.triggerSlide()).toBe(false);
+    sim.player.slideCooldown = 0;
+    expect(sim.triggerSlide()).toBe(true);
   });
 
   it('latches a zombie grab on contact and breaks free with CQC', () => {
@@ -1738,7 +1739,7 @@ describe('Wounds, Infection & Knockdown', () => {
 });
 
 describe('Struggle, Corpses & Barricades', () => {
-  it('requires stamina to break a grab', () => {
+  it('breaks a grab with a CQC press', () => {
     const sim = new GunFuSimulation();
     sim.startRun();
     sim.enemies = [];
@@ -1746,11 +1747,6 @@ describe('Struggle, Corpses & Barricades', () => {
     sim.update(0.016);
     expect(sim.player.grabbedBy).not.toBeNull();
 
-    sim.player.stamina = 0;
-    expect(sim.startCqcOrGrab()).toBe('struggle');
-    expect(sim.player.grabbedBy).not.toBeNull();
-
-    sim.player.stamina = 50;
     expect(sim.startCqcOrGrab()).toBe('break');
     expect(sim.player.grabbedBy).toBeNull();
   });
@@ -2157,6 +2153,34 @@ describe('Build Legibility & Readability', () => {
   });
 });
 
+describe('Adaptive render quality', () => {
+  it('drops render scale under sustained slow frames and restores it with headroom', () => {
+    const quality = createAdaptiveQuality();
+    expect(quality.scale).toBe(1);
+    // Steady 30 FPS: one step down per hold window.
+    for (let i = 0; i < 90; i += 1) quality.sample(1 / 30);
+    expect(quality.scale).toBe(0.875);
+    for (let i = 0; i < 90; i += 1) quality.sample(1 / 30);
+    expect(quality.scale).toBe(RENDER_SCALE_MIN);
+    for (let i = 0; i < 90; i += 1) quality.sample(1 / 30);
+    expect(quality.scale).toBe(RENDER_SCALE_MIN); // clamped at the floor
+    // Steady 120 FPS: climbs back one step per longer recovery window.
+    for (let i = 0; i < 1300; i += 1) quality.sample(1 / 120);
+    expect(quality.scale).toBe(1);
+  });
+
+  it('stays put at a comfortable frame rate and ignores invalid deltas', () => {
+    const quality = createAdaptiveQuality();
+    for (let i = 0; i < 300; i += 1) quality.sample(1 / 60);
+    expect(quality.scale).toBe(1);
+    expect(quality.sample(0)).toBe(null);
+    expect(quality.sample(-1)).toBe(null);
+    expect(quality.frameMs).toBeGreaterThan(0);
+    quality.reset();
+    expect(quality.frameMs).toBeCloseTo(16.7, 5);
+  });
+});
+
 describe('Mobile touch controls', () => {
   it('maps a drag vector to WASD keys with a radial deadzone and clamping', () => {
     expect(stickVectorToKeys(0, 0)).toEqual({ w: false, a: false, s: false, d: false });
@@ -2332,7 +2356,6 @@ describe('Mobile touch controls', () => {
       sim.spawnTimer = 999;
       sim.player.x = 0;
       sim.player.z = 0;
-      sim.player.stamina = STAMINA_MAX;
       sim.player.slideCooldown = 0;
       sim.spawnEnemy('lunger', { x: 5, z: 0 });
       sim.enemies[0].telegraphTimer = 0.3;
@@ -2406,6 +2429,12 @@ describe('Mobile touch controls', () => {
 
   it('builds a soft layered rain bed (no harsh high-pass) and tears every node down', () => {
     const calls = { started: [], stopped: [], filters: [] };
+    const param = (value = 0) => ({
+      value,
+      setValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      linearRampToValueAtTime() {},
+    });
     const node = (extra = {}) => ({ connect: (target) => target, disconnect: () => {}, ...extra });
     const engine = new UrbanSoundEngine();
     engine.ctx = {
@@ -2413,7 +2442,7 @@ describe('Mobile touch controls', () => {
       sampleRate: 8000,
       state: 'running',
       destination: node(),
-      createGain: () => node({ gain: { value: 1 } }),
+      createGain: () => node({ gain: param(1) }),
       createBuffer: (channels, len) => ({ getChannelData: () => new Float32Array(len) }),
       createBufferSource: () =>
         node({
@@ -2423,13 +2452,13 @@ describe('Mobile touch controls', () => {
           stop: () => calls.stopped.push('noise'),
         }),
       createBiquadFilter: () => {
-        const f = node({ type: 'lowpass', frequency: { value: 0 }, Q: { value: 1 } });
+        const f = node({ type: 'lowpass', frequency: param(0), Q: param(1) });
         calls.filters.push(f);
         return f;
       },
       createOscillator: () =>
         node({
-          frequency: { value: 0 },
+          frequency: param(0),
           start: () => calls.started.push('lfo'),
           stop: () => calls.stopped.push('lfo'),
         }),
@@ -2450,6 +2479,13 @@ describe('Mobile touch controls', () => {
     engine.stopAmbience();
     expect(engine.ambienceNodes).toBeNull();
     expect(calls.stopped.length).toBe(4);
+
+    // New event SFX build on the same primitives without throwing.
+    const filtersBefore = calls.filters.length;
+    expect(() => engine.playRicochet()).not.toThrow();
+    expect(() => engine.playDomino()).not.toThrow();
+    expect(() => engine.playFireTick()).not.toThrow();
+    expect(calls.filters.length).toBeGreaterThan(filtersBefore);
   });
 });
 
@@ -2620,5 +2656,256 @@ describe('Explainable Multipliers, Extraction Economy & Staged Tips', () => {
     sim.state = 'PLAYING';
     sim.offerExtraction(2);
     expect(sim.guide.tips.some((t) => t.id === 'extraction')).toBe(true);
+  });
+});
+
+describe('Boss Phase 2 & Sprite Asset Integrity', () => {
+  it('enrages the Apex boss once at half HP: faster and calls two minions', () => {
+    const sim = new GunFuSimulation({ seed: 2 });
+    sim.startRun();
+    sim.startRooftopAct();
+    const boss = sim.getActiveBoss();
+    expect(boss.phase).toBe(1);
+    const speed = boss.speed;
+
+    boss.hp = boss.maxHp * 0.45;
+    sim.update(0.1);
+    expect(boss.phase).toBe(2);
+    expect(boss.speed).toBeGreaterThan(speed);
+    expect(sim.enemies.filter((e) => e.type === 'walker').length).toBe(2);
+
+    sim.update(0.1);
+    expect(sim.enemies.filter((e) => e.type === 'walker').length).toBe(2);
+  });
+
+  it('every wired sprite sheet exists as a valid PNG whose width splits into whole frames', () => {
+    const collect = (value, out = []) => {
+      if (!value) return out;
+      if (typeof value === 'string') {
+        if (value.endsWith('.png')) out.push({ url: value, frames: 1 });
+        return out;
+      }
+      if (Array.isArray(value)) {
+        for (const v of value) collect(v, out);
+        return out;
+      }
+      if (typeof value === 'object') {
+        if (typeof value.url === 'string') {
+          out.push({ url: value.url, frames: value.frames || 1 });
+        } else {
+          for (const v of Object.values(value)) collect(v, out);
+        }
+      }
+      return out;
+    };
+
+    const refs = collect(SPRITE_PROPS);
+    expect(refs.length).toBeGreaterThan(15);
+    const failures = [];
+    for (const ref of refs) {
+      const file = path.resolve(process.cwd(), 'public', ref.url.replace(/^\//, ''));
+      if (!fs.existsSync(file)) {
+        failures.push(`${ref.url}: missing`);
+        continue;
+      }
+      const buf = fs.readFileSync(file);
+      if (buf.length < 24 || buf.readUInt32BE(0) !== 0x89504e47) {
+        failures.push(`${ref.url}: not a PNG`);
+        continue;
+      }
+      const width = buf.readUInt32BE(16);
+      if (ref.frames > 1 && width % ref.frames !== 0) {
+        failures.push(`${ref.url}: width ${width} not divisible by ${ref.frames}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  });
+});
+
+describe('Single Carried Firearm', () => {
+  it('swaps the carried gun only by walking over a weapon pickup, never by magnet', () => {
+    const sim = new GunFuSimulation({ seed: 3 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.pickups = sim.pickups.filter((p) => p.kind !== 'weapon');
+    const before = sim.player.weaponId;
+
+    const distant = { id: sim.nextId++, x: sim.player.x + 3, z: sim.player.z, kind: 'weapon', weaponId: 'rifle_308', value: 0 };
+    sim.pickups.push(distant);
+    sim.updatePickups(0.1);
+    expect(Math.hypot(distant.x - sim.player.x, distant.z - sim.player.z)).toBeCloseTo(3, 5);
+    expect(sim.player.weaponId).toBe(before);
+
+    sim.pickups = [{ id: sim.nextId++, x: sim.player.x, z: sim.player.z, kind: 'weapon', weaponId: 'rifle_308', value: 0 }];
+    sim.updatePickups(1 / 60);
+    expect(sim.player.weaponId).toBe('rifle_308');
+    expect(sim.pickups.length).toBe(0);
+    expect(sim.consumeEvents().some((e) => e.type === 'weaponSwap' && e.weaponId === 'rifle_308')).toBe(true);
+  });
+
+  it('scatters three distinct swappable firearms at run start', () => {
+    const sim = new GunFuSimulation({ seed: 5 });
+    sim.startRun();
+    const weapons = sim.pickups.filter((p) => p.kind === 'weapon');
+    expect(weapons.length).toBe(3);
+    expect(new Set(weapons.map((w) => w.weaponId)).size).toBe(3);
+    expect(weapons.every((w) => w.weaponId !== sim.player.weaponId)).toBe(true);
+  });
+});
+
+describe('Audit Regression Fixes', () => {
+  it('preserves specialist hpMult and Trauma Kit runBonusHp across pickNode()', () => {
+    const sim = new GunFuSimulation({ seed: 42, specialist: 'brute' });
+    sim.startRun();
+    expect(sim.player.maxHp).toBe(125);
+    sim.runBonusHp = 25;
+    sim.player.maxHp += 25;
+    sim.player.hp += 25;
+
+    sim.pendingDraft = [
+      {
+        id: 'test:DOMINO_IMPULSE:NONE',
+        signature: 'PASSIVE:DOMINO_IMPULSE:NONE',
+        tag: 'CORE',
+        title: 'TEST BOWLER I',
+        description: 'test',
+        triggerId: 'PASSIVE',
+        actionId: 'DOMINO_IMPULSE',
+        drawbackId: 'NONE',
+        scalar: 0.24,
+      },
+    ];
+    sim.state = 'LEVEL_UP';
+    expect(sim.pickNode(0)).toBe(true);
+    expect(sim.player.maxHp).toBe(150);
+  });
+
+  it('rebuilds carAlarms from the new sector cars after wrapping rooms', () => {
+    const sim = new GunFuSimulation({ seed: 7 });
+    sim.startRun();
+    sim.player.x = sim.arenaHalf - 0.5;
+    expect(sim.updateRoomLoop()).toBe(true);
+    const expectedCars = sim.obstacles.filter((o) => o.kind === 'car');
+    expect(expectedCars.length).toBeGreaterThan(0);
+    expect(sim.carAlarms.length).toBe(expectedCars.length);
+    for (const car of expectedCars) {
+      const alarm = sim.carAlarms.find((a) => a.id === car.id);
+      expect(alarm).toBeTruthy();
+      expect(alarm.x).toBe(car.x);
+      expect(alarm.z).toBe(car.z);
+    }
+  });
+
+  it('prevents infinite molotovs when toggling off and back onto Ex-Courier', () => {
+    const sim = new GunFuSimulation({ seed: 9, specialist: 'scout' });
+    sim.startRun();
+    expect(sim.player.bottles).toBe(5);
+    sim.player.bottles = 2;
+
+    expect(sim.switchSpecialist('operator', true)).toBe(true);
+    expect(sim.player.bottles).toBe(2);
+
+    expect(sim.switchSpecialist('scout', true)).toBe(true);
+    expect(sim.player.bottles).toBe(2);
+  });
+
+  it('slows only enemy acid projectiles during Witch Time and Focus Burst', () => {
+    const sim = new GunFuSimulation({ seed: 11 });
+    sim.startRun();
+    sim.enemies = [];
+    sim.obstacles = [];
+    sim.witchTimeTimer = 1.0;
+    sim.focusTimer = 1.0;
+    sim.player.x = 0;
+    sim.player.z = 10;
+
+    sim.projectiles = [
+      {
+        id: 1001,
+        kind: 'bullet',
+        weaponId: 'pistol_9mm',
+        x: 0,
+        z: 0,
+        originX: 0,
+        originZ: 0,
+        vx: 20,
+        vz: 0,
+        damage: 10,
+        penetration: 1,
+        bouncesLeft: 0,
+        radius: 0.16,
+        life: 1,
+        hitIds: new Set(),
+      },
+      {
+        id: 1002,
+        kind: 'acid',
+        x: 0,
+        z: -5,
+        originX: 0,
+        originZ: -5,
+        vx: 20,
+        vz: 0,
+        damage: 10,
+        penetration: 0,
+        bouncesLeft: 0,
+        radius: 0.2,
+        life: 1,
+        hitIds: new Set(),
+      },
+    ];
+
+    const dt = 1 / 60;
+    sim.update(dt);
+    const bullet = sim.projectiles.find((p) => p.id === 1001);
+    const acid = sim.projectiles.find((p) => p.id === 1002);
+    expect(bullet.x).toBeCloseTo(20 * dt, 5);
+    expect(acid.x).toBeCloseTo(20 * dt * 0.35 * 0.4, 5);
+  });
+
+  it('persists streetRooms, focusTimer, and compiler usedSignatures across save/restore', () => {
+    const sim = new GunFuSimulation({ seed: 19 });
+    sim.startRun();
+    sim.focusTimer = 1.25;
+    sim.compiler.draftThree(sim.equippedNodes);
+    const sigsBefore = sim.compiler.getUsedSignatures();
+    const room1X = sim.streetRooms[1].obstacles[0].x;
+    const saved = sim.serializeRun();
+
+    const restored = new GunFuSimulation({ seed: 999 });
+    restored.startRun();
+    expect(restored.restoreRun(saved)).toBe(true);
+    expect(restored.focusTimer).toBeCloseTo(1.25, 5);
+    expect(restored.streetRooms[1].obstacles[0].x).toBeCloseTo(room1X, 5);
+    expect(restored.compiler.getUsedSignatures()).toEqual(sigsBefore);
+  });
+
+  it('refills .357 MAGNUM via grantKineticAmmo and active-weapon ammo pickups', () => {
+    const sim = new GunFuSimulation({ seed: 23 });
+    sim.startRun();
+    sim.player.weaponId = 'revolver_357';
+    sim.player.reserves.revolver_357 = 0;
+    sim.player.reserves.pistol_9mm = 10;
+
+    sim.grantKineticAmmo(2, 10, 6);
+    expect(sim.player.reserves.revolver_357).toBe(3);
+
+    sim.pickups = [{ id: sim.nextId++, x: sim.player.x, z: sim.player.z, kind: 'ammo', value: 12 }];
+    sim.updatePickups(1 / 60);
+    expect(sim.player.reserves.pistol_9mm).toBe(22);
+    expect(sim.player.reserves.revolver_357).toBe(7);
+  });
+
+  it('throws spent mag without phantom reload lock when reserve is empty', () => {
+    const sim = new GunFuSimulation({ seed: 29 });
+    sim.startRun();
+    sim.player.weaponId = 'revolver_357';
+    sim.player.ammo = 0;
+    sim.player.reserves.revolver_357 = 0;
+    sim.projectiles = [];
+
+    sim.reloadOrThrowMag();
+    expect(sim.projectiles.some((p) => p.kind === 'mag')).toBe(true);
+    expect(sim.player.reloadTimer).toBe(0);
   });
 });

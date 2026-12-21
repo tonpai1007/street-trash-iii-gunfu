@@ -202,8 +202,6 @@ button:focus-visible,
 .bar-ammo { background: linear-gradient(90deg, #ca8a04, #eab308); }
 .bar-xp { background: linear-gradient(90deg, #16a34a, #4ade80); }
 .bar-flow { background: #64748b; }
-.bar-stamina { background: linear-gradient(90deg, #0e7490, #22d3ee); }
-.label-stamina { color: #22d3ee; font-weight: 800; letter-spacing: 0.06em; }
 .bar-flow.is-hot { background: linear-gradient(90deg, #d97706, #eab308); }
 .bar-flow.is-overdrive { background: linear-gradient(90deg, #0284c7, #38bdf8); }
 
@@ -1599,12 +1597,10 @@ body.is-touch .bar-track-hp {
 }
 
 body.is-touch .bar-track-sm,
-body.is-touch .hud-stamina-track,
 body.is-touch .hud-flow-track {
   height: 3px;
 }
 
-body.is-touch .hud-stamina-track,
 body.is-touch .hud-flow-track {
   margin-top: 3px;
 }
